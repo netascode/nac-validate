@@ -338,6 +338,27 @@ class TestFindings:
             TemplateFinding(1, 4, "vlans[0].id: Required field missing", "error")
         ]
 
+    def test_missing_key_beside_yaml_left_out(self) -> None:
+        text = "vlans:\n  - name: a\n%{ if a }    id: 1%{ endif }\n"
+        assert template_findings(validator(), text, ROOT)[0] == TemplateFinding(
+            1,
+            4,
+            "vlans[0].id: Required field missing"
+            " (it may be in YAML that is not checked)",
+            "warning",
+        )
+
+    def test_value_beside_a_directive(self) -> None:
+        text = "mode: c %{ if a }%{ endif }\n"
+        finding, _directive = template_findings(validator(), text, ROOT)
+        assert finding == TemplateFinding(
+            0,
+            0,
+            "mode: 'c' not in ('a', 'b')"
+            " (beside a directive: what the line renders to is not checked)",
+            "warning",
+        )
+
     def test_yaml_error(self) -> None:
         (finding,) = template_findings(validator(), "mode: [a\n", ROOT)
         assert (finding.line, finding.severity) == (1, "error")

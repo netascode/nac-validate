@@ -10,8 +10,9 @@ but its YAML can be checked before:
 - :func:`mask_template` replaces the HCL parts by text of the same length, so
   that every character keeps its line and column. Lines with only directives
   (``%{ if ... }``, ``%{ endfor }``) and assertions (``${fail(...)}``) become
-  blank, and every interpolation (``${...}``, on its first line) becomes a placeholder the template-variable alternative of the
-  schema (``regex("^.*[\\$\\%]\\{.*$")``) accepts. It also checks that the
+  blank, and every interpolation (``${...}``, on its first line) becomes a
+  placeholder the template-variable alternative of the schema
+  (``regex("^.*[\\$\\%]\\{.*$")``) accepts. It also checks that the
   directives are balanced.
 - :func:`check_template` validates the masked YAML against the part of the
   schema the template renders into. The body of a loop is checked once, and
@@ -348,8 +349,9 @@ class _FlowTracker:
         return i + 1
 
     def whole_value(self, text: str, masked: list[str], start: int, end: int) -> bool:
-        """Whether an interpolation is a whole item, key or value of a flow
-        collection, rather than part of a scalar."""
+        """Whether an interpolation is a whole item or value of a flow
+        collection, rather than part of a scalar. A key (``{${k}: v}``) is
+        not: a colon follows it."""
         if self.depth == 0 or self.quote is not None or self.comment:
             return False
         after = text[end:].lstrip(" \t\r\n")
@@ -454,14 +456,19 @@ class TemplateViolation:
         path: Path in the template's data, below the template root
         message: What is wrong, with interpolations as they are written
             rather than their placeholders
-        placeholder: Whether the value is an interpolation, or on a line with
-            a directive: what it renders to may be valid, so it is only a
-            warning
+        note: Why it is only a warning: the value is an interpolation or on
+            a line with a directive, so what it renders to may be valid, or
+            a missing key may be in YAML left out. Empty for an error.
     """
 
     path: KeyPath
     message: str
-    placeholder: bool = False
+    note: str = ""
+
+    @property
+    def placeholder(self) -> bool:
+        """Whether it is only a warning."""
+        return bool(self.note)
 
 
 @dataclass(frozen=True)
@@ -559,12 +566,17 @@ def check_template(
         line, _column = _position(document, below)
         # A key the schema doesn't define, or a missing one, is wrong whatever
         # its value renders to, unless YAML left out may have it
-        placeholder = (
-            v.message not in _KEY_ERRORS
-            and (_is_placeholder(document, below) or line in inline)
-        ) or (bool(generated or blanked) and v.message == _MISSING)
+        value = v.message not in _KEY_ERRORS
+        if value and _is_placeholder(document, below):
+            note = _INTERPOLATION_NOTE
+        elif value and line in inline:
+            note = _DIRECTIVE_NOTE
+        elif (generated or blanked) and v.message == _MISSING:
+            note = _LEFT_OUT_NOTE
+        else:
+            note = ""
         message = _unmask(masked, text, line, v.message)
-        violations.append(TemplateViolation(below, message, placeholder))
+        violations.append(TemplateViolation(below, message, note))
     return TemplateCheck(masked, document, violations, problems)
 
 
@@ -572,6 +584,11 @@ def check_template(
 # an interpolation that makes YAML
 _MISSING = "Required field missing"
 _KEY_ERRORS = ("Unexpected element", _MISSING)
+
+# Notes on violations that are only warnings
+_INTERPOLATION_NOTE = " (an interpolation: what it renders to is not checked)"
+_DIRECTIVE_NOTE = " (beside a directive: what the line renders to is not checked)"
+_LEFT_OUT_NOTE = " (it may be in YAML that is not checked)"
 
 
 def _alone_on_line(
@@ -781,9 +798,6 @@ class TemplateFinding:
 # Yamale's error for the template-variable alternative of a field
 _REGEX_ERROR = re.compile(r"^'.*' is not a regex match\.$", re.S)
 
-# A note on violations of values that are interpolations
-_PLACEHOLDER_NOTE = " (an interpolation: what it renders to is not checked)"
-
 
 def template_findings(
     validator: Validator,
@@ -827,9 +841,7 @@ def template_findings(
         ):
             continue
         line, column = _position(check.document, v.path)
-        message = v.message
-        if v.placeholder:
-            message += _PLACEHOLDER_NOTE
+        message = v.message + v.note
         findings.append(
             TemplateFinding(
                 line,
