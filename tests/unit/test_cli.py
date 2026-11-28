@@ -1278,6 +1278,10 @@ device_settings:
 """
 
 
+# The template as the output names it, with the platform's separators
+TEMPLATE = str(Path("templates/a.yaml.tftpl"))
+
+
 @pytest.mark.filterwarnings("ignore:invalid escape sequence:SyntaxWarning")
 class TestTemplates:
     """Templates (.tftpl) in the paths are checked before rendering."""
@@ -1303,12 +1307,10 @@ class TestTemplates:
 
         assert result.exit_code == ExitCode.SUCCESS
         assert (
-            "templates/a.yaml.tftpl:2:8: tags[0]: '${tag}' is not a int. "
+            f"{TEMPLATE}:2:8: tags[0]: '${{tag}}' is not a int. "
             "(an interpolation: what it renders to is not checked)" in result.output
         )
-        assert "templates/a.yaml.tftpl:3:1: A key made by an interpolation" in (
-            result.output
-        )
+        assert f"{TEMPLATE}:3:1: A key made by an interpolation" in result.output
         assert "PASSED (1 files, 1 template, 2 warnings)" in result.output
 
     def test_warnings_in_json(self, project: Path) -> None:
@@ -1321,7 +1323,7 @@ class TestTemplates:
         assert output["syntax_errors"] == []
         assert output["template_warnings"] == [
             {
-                "file": "templates/a.yaml.tftpl",
+                "file": TEMPLATE,
                 "line": 1,
                 "column": 8,
                 "message": "tags[0]: '${tag}' is not a int. "
@@ -1352,7 +1354,7 @@ class TestTemplates:
         result = self.run()
 
         assert result.exit_code == ExitCode.SYNTAX_ERROR
-        assert "templates/a.yaml.tftpl:2:1: " in result.output
+        assert f"{TEMPLATE}:2:1: " in result.output
         assert "FAILED (1 error)" in result.output
 
     def test_non_strict(self, project: Path) -> None:
