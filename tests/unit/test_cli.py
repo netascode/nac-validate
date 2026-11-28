@@ -1259,3 +1259,139 @@ class TestIgnoreComments:
 
         (unused,) = json.loads(result.output)["unused_ignores"]
         assert unused["note"].startswith("rule 7 reports violations without a path")
+
+
+TEMPLATE_SCHEMA = r"""
+nxos: include('nxos', required=False)
+---
+nxos:
+  devices: list(include('device'), primary_key='name', required=False)
+device:
+  name: str()
+  configuration: include('device_configuration', required=False)
+  settings: include('device_settings', required=False)
+device_configuration:
+  mtu: any(int(min=576), regex("^.*[\$\%]\{.*$"), required=False)
+  tags: list(int(), required=False)
+device_settings:
+  speed: int(required=False)
+"""
+
+
+@pytest.mark.filterwarnings("ignore:invalid escape sequence:SyntaxWarning")
+class TestTemplates:
+    """Templates (.tftpl) in the paths are checked before rendering."""
+
+    @staticmethod
+    def write(project: Path, template: str) -> None:
+        (project / "schema.yaml").write_text(TEMPLATE_SCHEMA)
+        (project / "data").mkdir()
+        (project / "data/devices.yaml").write_text("nxos:\n  devices:\n    - name: a\n")
+        (project / "templates").mkdir()
+        (project / "templates/a.yaml.tftpl").write_text(template)
+
+    def run(self, *args: str) -> Any:
+        return runner.invoke(
+            app, ["--no-color", "-s", "schema.yaml", "data/", "templates/", *args]
+        )
+
+    def test_valid_with_warnings(self, project: Path) -> None:
+        """Should pass, printing what can't be checked as warnings."""
+        self.write(project, "mtu: ${mtu}\ntags: [${tag}]\n${k}: 1\n")
+
+        result = self.run()
+
+        assert result.exit_code == ExitCode.SUCCESS
+        assert (
+            "templates/a.yaml.tftpl:2:8: tags[0]: '${tag}' is not a int. "
+            "(an interpolation: what it renders to is not checked)" in result.output
+        )
+        assert "templates/a.yaml.tftpl:3:1: A key made by an interpolation" in (
+            result.output
+        )
+        assert "PASSED (1 files, 1 template, 2 warnings)" in result.output
+
+    def test_warnings_in_json(self, project: Path) -> None:
+        self.write(project, "tags: [${tag}]\n")
+
+        result = self.run("-f", "json")
+
+        assert result.exit_code == ExitCode.SUCCESS
+        output = json.loads(result.stdout)
+        assert output["syntax_errors"] == []
+        assert output["template_warnings"] == [
+            {
+                "file": "templates/a.yaml.tftpl",
+                "line": 1,
+                "column": 8,
+                "message": "tags[0]: '${tag}' is not a int. "
+                "(an interpolation: what it renders to is not checked)",
+            }
+        ]
+
+    def test_errors_fail_syntax_validation(self, project: Path) -> None:
+        """Should report directive, YAML and schema errors with their place."""
+        self.write(project, "mtu: 100\n%{ if a }\nbogus: ${b}\n")
+
+        result = self.run("-f", "json")
+
+        assert result.exit_code == ExitCode.SYNTAX_ERROR
+        output = json.loads(result.stdout)
+        assert [
+            (e["line"], e["column"], e["message"]) for e in output["syntax_errors"]
+        ] == [
+            (1, 1, "mtu: 100 is less than 576"),
+            (2, 1, "if without endif"),
+            (3, 1, "bogus: Unexpected element"),
+        ]
+        assert "template_warnings" not in output
+
+    def test_errors_in_text(self, project: Path) -> None:
+        self.write(project, "mtu: [1\n")
+
+        result = self.run()
+
+        assert result.exit_code == ExitCode.SYNTAX_ERROR
+        assert "templates/a.yaml.tftpl:2:1: " in result.output
+        assert "FAILED (1 error)" in result.output
+
+    def test_non_strict(self, project: Path) -> None:
+        self.write(project, "bogus: 1\n")
+
+        assert self.run().exit_code == ExitCode.SYNTAX_ERROR
+        assert self.run("--non-strict").exit_code == ExitCode.SUCCESS
+
+    def test_root_from_module_manifest(self, project: Path) -> None:
+        """Should check templates against the include the manifest names."""
+        raw_install_module(
+            project,
+            {
+                "schema.yaml": TEMPLATE_SCHEMA,
+                "manifest.yaml": "templates:\n  file:\n    root: device_settings\n",
+            },
+        )
+        self.write(project, "speed: 1\n")
+        (project / "schema.yaml").unlink()
+
+        result = runner.invoke(
+            app, ["--no-color", "--artifacts", "data/", "templates/"]
+        )
+
+        assert result.exit_code == ExitCode.SUCCESS, result.output
+        (project / "templates/a.yaml.tftpl").write_text("mtu: 1000\n")
+        result = runner.invoke(
+            app, ["--no-color", "--artifacts", "data/", "templates/"]
+        )
+        assert result.exit_code == ExitCode.SYNTAX_ERROR
+        assert "mtu: Unexpected element" in result.output
+
+    def test_schema_without_the_root(self, project: Path) -> None:
+        """Should only check the HCL and the YAML without a template root."""
+        self.write(project, "bogus: 1\n%{ endif }\n")
+        (project / "schema.yaml").write_text("nxos: any(required=False)\n")
+
+        result = self.run("-f", "json")
+
+        assert result.exit_code == ExitCode.SYNTAX_ERROR
+        output = json.loads(result.stdout)
+        assert [e["message"] for e in output["syntax_errors"]] == ["endif without if"]

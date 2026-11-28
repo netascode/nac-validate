@@ -11,11 +11,13 @@ from pathlib import Path
 
 import pytest
 from nac_artifacts import BundleError, ModuleDiscoveryError, OverridesError
+from nac_artifacts.testing import bundle_files as raw_bundle_files
 from nac_artifacts.testing import overrides_yaml, write_files
 
 from nac_validate.exceptions import SchemaNotFoundError
 from nac_validate.layers import ValidationLayer
 from tests.unit.helpers import (
+    artifact_files,
     bundle_files,
     install_module,
     make_zip,
@@ -267,3 +269,47 @@ class TestOverrideKinds:
 
         with pytest.raises(OverridesError, match="different severities for rule '1'"):
             resolve(project)
+
+
+class TestTemplateRoot:
+    """Tests for the include templates render into, from manifest.yaml."""
+
+    def test_module_manifest(self, project: Path) -> None:
+        """Should read templates.file.root of the module's nac/manifest.yaml."""
+        module_dir = install_module(project)
+        (module_dir / "nac/manifest.yaml").write_text(
+            "schema: 1\ntemplates:\n  file:\n    root: device_config\n"
+        )
+
+        assert resolve(project)[1].template_root == "device_config"
+
+    def test_module_without_root(self, project: Path) -> None:
+        """Should have no root without a manifest, or one without templates."""
+        module_dir = install_module(project)
+        assert resolve(project)[1].template_root is None
+        (module_dir / "nac/manifest.yaml").write_text("schema: 1\n")
+        assert resolve(project)[1].template_root is None
+
+    def test_bundle_manifest(self, project: Path, tmp_path: Path) -> None:
+        """Should read templates.file.root of a bundle's manifest."""
+        files = raw_bundle_files(
+            artifact_files(),
+            manifest_extra="templates:\n  file:\n    root: device_config\n",
+        )
+
+        bundle = resolve(project, bundle=make_zip(tmp_path / "b.zip", files))[1]
+
+        assert bundle.template_root == "device_config"
+
+    @pytest.mark.parametrize(
+        "manifest", ["templates:\n  file:\n    root: [a]\n", "templates: [\n"]
+    )
+    def test_invalid_is_ignored(
+        self, project: Path, manifest: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Should log and leave out a root that isn't text, or a broken manifest."""
+        module_dir = install_module(project)
+        (module_dir / "nac/manifest.yaml").write_text(manifest)
+
+        assert resolve(project)[1].template_root is None
+        assert "manifest.yaml" in caplog.text
