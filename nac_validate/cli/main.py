@@ -133,7 +133,8 @@ def semantic_json(
 ) -> dict[str, Any]:
     """Build the JSON output for semantic validation results.
 
-    ``suppressed`` and ``unused_ignores`` are added when the validator has any.
+    ``suppressed``, ``unused_ignores`` and ``template_warnings`` are added when
+    the validator has any.
     """
     output: dict[str, Any] = {
         "syntax_errors": [],
@@ -153,6 +154,15 @@ def semantic_json(
             {k: v for k, v in asdict(u).items() if v != ""}
             for u in validator.unused_ignores
         ]
+    return with_template_warnings(output, validator)
+
+
+def with_template_warnings(
+    output: dict[str, Any], validator: nac_validate.validator.Validator | None
+) -> dict[str, Any]:
+    """Add the validator's template warnings, if any, to a JSON output."""
+    if validator is not None and validator.template_warnings:
+        output["template_warnings"] = [asdict(w) for w in validator.template_warnings]
     return output
 
 
@@ -171,7 +181,7 @@ def main(
     paths: Annotated[
         list[Path] | None,
         typer.Argument(
-            help="List of paths pointing to YAML files or directories.",
+            help="List of paths pointing to YAML files, templates (.tftpl) or directories.",
             exists=True,
             dir_okay=True,
             file_okay=True,
@@ -260,7 +270,7 @@ def main(
                 "syntax_errors": syntax_errors,
                 "semantic_errors": [],
             }
-            print(json.dumps(json_output, indent=2))
+            print(json.dumps(with_template_warnings(json_output, validator), indent=2))
         raise typer.Exit(ExitCode.SYNTAX_ERROR) from e
 
     except SemanticValidationError as e:
@@ -289,6 +299,7 @@ def main(
             validator.semantic_results
             or validator.suppressed
             or validator.unused_ignores
+            or validator.template_warnings
         ):
             print(
                 json.dumps(

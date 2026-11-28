@@ -19,10 +19,10 @@ are not subject to semantic versioning guarantees.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from nac_artifacts import (
     AmbiguousModuleError,
@@ -34,8 +34,11 @@ from nac_artifacts import (
     layer_overrides,
     resolve_artifact_layers,
 )
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from .constants import (
+    ARTIFACTS_MANIFEST_FILENAME,
     ARTIFACTS_RULES_DIRNAME,
     ARTIFACTS_SCHEMA_FILENAME,
     DEFAULT_SCHEMA,
@@ -62,6 +65,8 @@ class ValidationLayer:
         rule_severities: Entries that set the severity of rules of this layer,
             from the same sources; the highest priority source comes first.
         label: Name for messages, e.g. ``bundle acme-base`` (defaults to the origin).
+        template_root: The include of the schema templates (``.tftpl``) render
+            into, from ``templates.file.root`` of the layer's ``manifest.yaml``.
     """
 
     origin: Origin
@@ -72,6 +77,7 @@ class ValidationLayer:
     disabled_rules: tuple[DisableEntry, ...] = ()
     label: str = ""
     rule_severities: tuple[SeverityEntry, ...] = ()
+    template_root: str | None = None
 
     @property
     def tag(self) -> str:
@@ -119,7 +125,40 @@ def _from_artifact_layer(
         disabled_rules=disables.rules,
         label=layer.label,
         rule_severities=disables.rule_severities,
+        template_root=_template_root(layer),
     )
+
+
+def _template_root(layer: ArtifactLayer) -> str | None:
+    """The include templates render into, from the layer's manifest.
+
+    A bundle's manifest is read by nac_artifacts; a module's is read here.
+    A manifest that can't be read, or a root that isn't text, is logged and
+    left out.
+    """
+    manifest: Any = layer.manifest
+    path = layer.nac_dir / ARTIFACTS_MANIFEST_FILENAME
+    if not manifest and path.is_file():
+        try:
+            manifest = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, YAMLError) as e:
+            logger.warning("Could not read %s: %s", path, e)
+            return None
+    root: object = _get(_get(_get(manifest, "templates"), "file"), "root")
+    if root is None:
+        return None
+    if not isinstance(root, str) or not root.strip():
+        logger.warning(
+            "Ignoring templates.file.root of %s: expected the name of an include, got %r",
+            path,
+            root,
+        )
+        return None
+    return root.strip()
+
+
+def _get(value: Any, key: str) -> Any:
+    return value.get(key) if isinstance(value, Mapping) else None
 
 
 def resolve_layers(

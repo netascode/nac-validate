@@ -54,6 +54,7 @@ from .output_formatter import (
     format_json_result,
     format_semantic_error,
     format_syntax_errors,
+    format_template_warnings,
     format_validation_summary,
 )
 from .schema import (
@@ -64,6 +65,12 @@ from .schema import (
     check_schema,
     used_extensions,
     yamale_violation,
+)
+from .tftpl import (
+    DEFAULT_TEMPLATE_ROOT,
+    find_templates,
+    include_path,
+    template_findings,
 )
 
 logger = logging.getLogger(__name__)
@@ -485,6 +492,13 @@ class Validator:
         self.errors: list[str] = []
         self.structured_syntax_errors: list[SyntaxErrorResult] = []
         self.file_count: int = 0
+        # The include of the schema templates (.tftpl) render into, from the
+        # manifest of a bundle or the module
+        self.template_include: str = DEFAULT_TEMPLATE_ROOT
+        # Templates checked by the last syntax validation, and what they
+        # can't have checked before rendering, which fails nothing
+        self.template_count: int = 0
+        self.template_warnings: list[SyntaxErrorResult] = []
         # Violated rules of the last semantic validation, failing or not
         self.semantic_results: list[SemanticErrorResult] = []
         # Violations suppressed by ignore comments in the data, and comments
@@ -742,6 +756,10 @@ class Validator:
         )
         validator.layers = list(layers)
         validator.schema_origin = schema_layers[0][0] if schema_layers else None
+        validator.template_include = next(
+            (lay.template_root for lay in layers if lay.template_root is not None),
+            DEFAULT_TEMPLATE_ROOT,
+        )
         validator.rule_origins = origins
         validator.shadowed_rules = shadowed
         validator.disabled_rules = disabled
@@ -821,6 +839,62 @@ class Validator:
                 data,
                 logging.DEBUG,
             )
+
+    def _validate_templates(self, paths: Sequence[Path], strict: bool) -> None:
+        """Check the templates (``*.tftpl``) of the paths before rendering.
+
+        They are checked against the part of the schema they render into (the
+        include ``template_include``). Their errors are syntax errors, and
+        what can't be checked before rendering is a warning.
+        """
+        templates = find_templates(paths)
+        if not templates:
+            return
+        root = None
+        if self.schema is not None:
+            root = include_path(self.schema, self.template_include)
+            if root is None:
+                logger.warning(
+                    "The schema has no include '%s' for templates to render into; "
+                    "templates are only checked for template and YAML errors",
+                    self.template_include,
+                )
+        for file_path in templates:
+            logger.info("Validate template: %s", file_path)
+            self.template_count += 1
+            try:
+                text = file_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as e:
+                self._record_template_error(file_path, None, None, str(e))
+                continue
+            for finding in template_findings(self, text, root, strict=strict):
+                line, column = finding.line + 1, finding.column + 1
+                if finding.severity == "error":
+                    self._record_template_error(
+                        file_path, line, column, finding.message
+                    )
+                else:
+                    logger.debug(
+                        "Template warning '%s': Line %s, Column %s - %s",
+                        file_path,
+                        line,
+                        column,
+                        finding.message,
+                    )
+                    self.template_warnings.append(
+                        SyntaxErrorResult(str(file_path), line, column, finding.message)
+                    )
+
+    def _record_template_error(
+        self, file_path: Path, line: int | None, column: int | None, message: str
+    ) -> None:
+        place = f"Line {line}, Column {column} - " if line is not None else ""
+        msg = f"Syntax error '{file_path}': {place}{message}"
+        logger.debug(msg)
+        self.errors.append(msg)
+        self.structured_syntax_errors.append(
+            SyntaxErrorResult(str(file_path), line, column, message)
+        )
 
     def _used_extensions(self) -> list[Extension]:
         """Extensions configured in the schema, found once per schema."""
@@ -1020,13 +1094,19 @@ class Validator:
         strict: bool = True,
         rich_output: bool = True,
     ) -> None:
-        """Run syntactic validation"""
+        """Run syntactic validation.
+
+        YAML files are checked against the schema, and templates
+        (``*.tftpl``) in the paths against the part of it they render into.
+        """
         resolved_paths: list[Path] | None = (
             [Path(p) for p in input_paths] if input_paths is not None else None
         )
         self.errors.clear()
         self.structured_syntax_errors.clear()
         self.file_count = 0
+        self.template_count = 0
+        self.template_warnings.clear()
         self._forget_loaded_data()
 
         if self.data is not None:
@@ -1067,7 +1147,10 @@ class Validator:
                     data,
                     logging.DEBUG,
                 )
+            self._validate_templates(resolved_paths, strict)
 
+        if rich_output and self.template_warnings:
+            print(format_template_warnings(self.template_warnings), file=sys.stderr)
         if self.errors:
             if rich_output:
                 print(
@@ -1080,6 +1163,7 @@ class Validator:
                         semantic_passed=True,
                         file_count=self.file_count,
                         syntax_error_count=len(self.structured_syntax_errors),
+                        warning_count=len(self.template_warnings),
                     ),
                     file=sys.stderr,
                 )
@@ -1205,6 +1289,8 @@ class Validator:
                         fail_on=threshold,
                         suppressed=self.suppressed,
                         unused_ignores=self.unused_ignores,
+                        template_count=self.template_count,
+                        warning_count=len(self.template_warnings),
                     ),
                     file=sys.stderr,
                 )
@@ -1291,6 +1377,8 @@ class Validator:
                 fail_on=self.fail_on,
                 suppressed=self.suppressed,
                 unused_ignores=self.unused_ignores,
+                template_count=self.template_count,
+                warning_count=len(self.template_warnings),
             ),
             file=sys.stderr,
         )

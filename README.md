@@ -13,7 +13,8 @@ Usage: nac-validate [OPTIONS] [PATHS]...
 A CLI tool to perform syntactic and semantic validation of YAML files.
 
 Arguments:
-  [PATHS]...            List of paths pointing to YAML files or directories
+  [PATHS]...            List of paths pointing to YAML files, templates (.tftpl) or
+                        directories
 
 Options:
   -v, --verbosity [DEBUG|INFO|WARNING|ERROR|CRITICAL]
@@ -101,6 +102,31 @@ iosxe:
 - Only violations with a `path` can be suppressed. List items are matched by the selectors in the path (`devices[name=edge-1]`), so comments keep working when files are merged.
 
 Suppressed violations don't fail validation but are counted in the summary and listed in the JSON output. Comments that suppressed nothing are reported as a warning.
+
+## Templates
+
+Templates (`*.tftpl`, e.g. `bgp.yaml.tftpl`) in the paths are checked before they are rendered for a device:
+
+```text
+$ nac-validate data/ templates/
+  ! templates/underlay.yaml.tftpl:40:15: system.nve_infra_vlans[0].vlans.ids[0]: '${try(vlan, 3600)}' is not a int. (an interpolation: what it renders to is not checked)
+
+  • templates/overlay.yaml.tftpl:12:5: routing.bgp.bogus: Unexpected element
+  • templates/overlay.yaml.tftpl:20:1: for without endfor
+```
+
+A template is YAML with HCL directives (`%{ if }`, `%{ for }`) and interpolations (`${ }`). Lines with only directives and assertions (`%{ if x < 0 }${fail("...")}%{ endif }`) are left out and every interpolation counts as a template variable, so the YAML can be validated against the part of the schema the template renders into. The body of a loop is checked once, and keys or list items repeated in different branches of an `if` are no error, nor are duplicates of interpolations.
+
+- Errors fail syntax validation (exit code 2): unbalanced or unknown directives, unclosed `${`/`%{`, YAML syntax and schema violations.
+- Warnings are what can't be checked before rendering: an interpolation in a field that takes no template variable (e.g. an item of a list of integers), keys made by interpolations (`${name}:`), YAML made by an interpolation alone on its line (`${indent(2, yamlencode(x))}`) and the keys missing beside it, and directives in the middle of a line. They don't fail validation.
+
+Templates render into the include named by `templates.file.root` in the `manifest.yaml` of the installed module or a bundle (with `--artifacts`), else into `device_configuration`:
+
+```yaml
+templates:
+  file:
+    root: device_configuration
+```
 
 ## How It Works
 
@@ -415,6 +441,8 @@ Output structure:
 ```
 
 `semantic_errors` lists every violated rule, including those below the `--fail-on` threshold; `blocking` tells whether the rule's violations fail validation.
+
+Syntax errors of [templates](#templates) have a `line` and `column`; their warnings are listed in `template_warnings`, with the same fields.
 
 With [ignore comments](#ignore-comments), `suppressed` lists the suppressed violations (with the comment's file, line and reason) and `unused_ignores` the comments that suppressed nothing.
 

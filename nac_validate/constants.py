@@ -14,6 +14,7 @@ DEFAULT_RULES = Path(".rules/")
 # Names of what nac-validate reads in a module's nac/ directory or at a bundle's root
 ARTIFACTS_SCHEMA_FILENAME = "schema.yaml"
 ARTIFACTS_RULES_DIRNAME = "rules"
+ARTIFACTS_MANIFEST_FILENAME = "manifest.yaml"
 
 # Output formatting widths
 HEADER_SEPARATOR_WIDTH = 80

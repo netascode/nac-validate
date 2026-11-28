@@ -290,10 +290,32 @@ def format_syntax_errors(errors: list[SyntaxErrorResult]) -> str:
     for err in errors:
         lines.append(
             f"  {Colors.RED}•{Colors.RESET} "
-            f"{Colors.DIM}{err.file}{Colors.RESET}: {err.message}"
+            f"{Colors.DIM}{_location(err)}{Colors.RESET}: {err.message}"
         )
 
     return "\n".join(lines)
+
+
+def format_template_warnings(warnings: list[SyntaxErrorResult]) -> str:
+    """Format warnings about what can't be checked in templates before rendering."""
+    if not warnings:
+        return ""
+    lines = [""]
+    for warning in warnings:
+        lines.append(
+            f"  {Colors.YELLOW}!{Colors.RESET} "
+            f"{Colors.DIM}{_location(warning)}{Colors.RESET}: {warning.message}"
+        )
+    return "\n".join(lines)
+
+
+def _location(result: SyntaxErrorResult) -> str:
+    """The file of a result, with its line and column if known (``a.yaml:3:5``)."""
+    if result.line is None:
+        return result.file
+    if result.column is None:
+        return f"{result.file}:{result.line}"
+    return f"{result.file}:{result.line}:{result.column}"
 
 
 @dataclass
@@ -328,6 +350,8 @@ def format_validation_summary(
     fail_on: str = DEFAULT_FAIL_ON,
     suppressed: Sequence[SuppressedViolation] = (),
     unused_ignores: Sequence[UnusedIgnore] = (),
+    template_count: int = 0,
+    warning_count: int = 0,
 ) -> str:
     """Format a summary of validation results.
 
@@ -343,6 +367,8 @@ def format_validation_summary(
         fail_on: Lowest severity that fails validation
         suppressed: Violations exempted by ignore comments
         unused_ignores: Rule IDs of ignore comments that exempted nothing
+        template_count: Number of templates (``.tftpl``) checked
+        warning_count: Number of template warnings, which don't fail validation
 
     Returns:
         Formatted summary string
@@ -353,18 +379,21 @@ def format_validation_summary(
     lines.append(f"{'─' * SUMMARY_SEPARATOR_WIDTH}")
 
     # Syntax validation status
+    warning_info = [_plural(warning_count, "warning")] if warning_count else []
     if syntax_passed:
-        file_info = f" ({file_count} files)" if file_count > 0 else ""
+        counts = [f"{file_count} files"] if file_count > 0 else []
+        if template_count:
+            counts.append(_plural(template_count, "template"))
+        counts += warning_info
+        file_info = f" ({', '.join(counts)})" if counts else ""
         lines.append(
             f"  {Colors.GREEN}✓{Colors.RESET} Syntax validation: "
             f"{Colors.GREEN}PASSED{Colors.RESET}{file_info}"
         )
     else:
-        error_info = (
-            f" ({_plural(syntax_error_count, 'error')})"
-            if syntax_error_count > 0
-            else ""
-        )
+        counts = [_plural(syntax_error_count, "error")] if syntax_error_count else []
+        counts += warning_info
+        error_info = f" ({', '.join(counts)})" if counts else ""
         lines.append(
             f"  {Colors.RED}✗{Colors.RESET} Syntax validation: "
             f"{Colors.RED}FAILED{Colors.RESET}{error_info}"

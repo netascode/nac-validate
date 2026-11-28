@@ -8,10 +8,13 @@ and list[str] inputs into the expected JSON structure
 with errors formatted as "path - message" strings.
 """
 
+from nac_validate.exceptions import SyntaxErrorResult
 from nac_validate.models import RuleBase, Violation
 from nac_validate.output_formatter import (
     format_json_result,
     format_rules_list,
+    format_syntax_errors,
+    format_template_warnings,
     format_validation_summary,
 )
 
@@ -445,6 +448,23 @@ class TestFormatValidationSummary:
         assert "Semantic validation" in result
         assert "(5 files)" in result
 
+    def test_templates_and_warnings_are_counted(self) -> None:
+        passed = format_validation_summary(
+            syntax_passed=True,
+            semantic_passed=True,
+            file_count=5,
+            template_count=2,
+            warning_count=1,
+        )
+        assert "(5 files, 2 templates, 1 warning)" in passed
+        failed = format_validation_summary(
+            syntax_passed=False,
+            semantic_passed=True,
+            syntax_error_count=2,
+            warning_count=3,
+        )
+        assert "(2 errors, 3 warnings)" in failed
+
     def test_syntax_failed_shows_red_x(self) -> None:
         """Should show red X when syntax validation fails."""
         result = format_validation_summary(
@@ -533,3 +553,23 @@ class TestFormatRulesList:
         result = format_rules_list({"1": Rule})
         assert "(MEDIUM)" in result
         assert "Test rule" in result
+
+
+class TestFormatSyntaxErrors:
+    """Test format_syntax_errors() and format_template_warnings()."""
+
+    def test_line_and_column_follow_the_file(self) -> None:
+        errors = [
+            SyntaxErrorResult("a.yaml", None, None, "x: Unexpected element"),
+            SyntaxErrorResult("b.yaml.tftpl", 3, 5, "if without endif"),
+        ]
+        text = format_syntax_errors(errors)
+        assert "a.yaml" in text and "x: Unexpected element" in text
+        assert "b.yaml.tftpl:3:5" in text
+
+    def test_template_warnings(self) -> None:
+        assert format_template_warnings([]) == ""
+        text = format_template_warnings(
+            [SyntaxErrorResult("b.yaml.tftpl", 1, 1, "A key made by an interpolation")]
+        )
+        assert "b.yaml.tftpl:1:1" in text
