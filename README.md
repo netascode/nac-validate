@@ -115,7 +115,7 @@ $ nac-validate data/ templates/
   • templates/overlay.yaml.tftpl:20:1: for without endfor
 ```
 
-A template is YAML with HCL directives (`%{ if }`, `%{ for }`) and interpolations (`${ }`). Lines with only directives are left out and every interpolation counts as a template variable, so the YAML can be validated against the part of the schema the template renders into. The body of a loop is checked once, and keys repeated in different branches of an `if` are no error.
+A template is YAML with HCL directives (`%{ if }`, `%{ for }`) and interpolations (`${ }`). Lines with only directives and assertions (`%{ if x < 0 }${fail("...")}%{ endif }`) are left out and every interpolation counts as a template variable, so the YAML can be validated against the part of the schema the template renders into. The body of a loop is checked once, and keys or list items repeated in different branches of an `if` are no error, nor are duplicates of interpolations.
 
 - Errors fail syntax validation (exit code 2): unbalanced or unknown directives, unclosed `${`/`%{`, YAML syntax and schema violations.
 - Warnings are what can't be checked before rendering: an interpolation in a field that takes no template variable (e.g. an item of a list of integers), keys made by interpolations (`${name}:`), YAML made by an interpolation alone on its line (`${indent(2, yamlencode(x))}`) and the keys missing beside it, and directives in the middle of a line. They don't fail validation.

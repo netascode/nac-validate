@@ -109,6 +109,28 @@ class TestMask:
             'a: "[${__}]"\nb: x[${__}]\nc: 1 # [\nd: ${__}, e\n'
         )
 
+    def test_interpolations_over_lines_are_masked_on_their_first(self) -> None:
+        """So that the line they continue on keeps no text at column 0."""
+        masked = mask_template('hostname: ${join("-",\n  [a, b])}\nmtu: 9000\n')
+        assert (
+            masked.text == "hostname: ${" + "_" * 8 + "}\n" + " " * 10 + "\nmtu: 9000\n"
+        )
+
+    def test_assertions_are_left_out(self) -> None:
+        text = (
+            '%{ for d in l }%{ if d < 0 }${fail("negative")}%{ endif }%{ endfor }\n'
+            "mode: a\n"
+        )
+        masked = mask_template(text)
+        assert masked.text.split("\n")[0].strip() == ""
+        assert masked.problems == ()
+
+    def test_assertions_beside_yaml(self) -> None:
+        masked = mask_template('mode: a %{ if x }${fail("y")}%{ endif }\n')
+        assert [p.message for p in masked.problems] == [
+            "A directive in the middle of a line is not checked"
+        ]
+
     def test_escapes(self) -> None:
         text = "a: $${literal} %%{ also }\n"
         assert mask_template(text).text == text
@@ -208,6 +230,41 @@ class TestCheck:
                 "error",
             )
         ]
+
+    def test_lines_with_directives_and_yaml(self) -> None:
+        """They are left out if the template only parses without them."""
+        text = "mtu: 9000\n%{ if a }hostname: ${h}%{ endif }\nmode: a\n"
+        result = check_template(validator(), text, ROOT)
+        assert result.violations == []
+        assert [(p.line, p.severity) for p in result.problems] == [(1, "warning")]
+
+    def test_keys_missing_beside_lines_with_directives(self) -> None:
+        text = "vlans:\n  - name: a\n%{ if a }    id: 1%{ endif }\n"
+        result = check_template(validator(), text, ROOT)
+        assert [(v.path, v.message, v.placeholder) for v in result.violations] == [
+            (("vlans", 0, "id"), "Required field missing", True)
+        ]
+
+    def test_duplicates_in_branches_of_an_if(self) -> None:
+        text = (
+            "vlans:\n%{ if a }\n  - id: 10\n    name: a\n%{ else }\n"
+            "  - id: 10\n    name: b\n%{ endif }\n"
+        )
+        assert check_template(validator(), text, ROOT).violations == []
+
+    def test_duplicates_in_the_same_branch(self) -> None:
+        text = "vlans:\n%{ if a }\n  - id: 10\n  - id: 10\n%{ endif }\n"
+        result = check_template(validator(), text, ROOT)
+        assert [(v.path, v.message) for v in result.violations] == [
+            (("vlans",), "Duplicate primary key id=10 in 2 items")
+        ]
+
+    def test_duplicates_of_interpolations(self) -> None:
+        text = (
+            "vlans:\n%{ for v in a }\n  - id: ${v.id}\n%{ endfor }\n"
+            "%{ for v in b }\n  - id: ${v.id}\n%{ endfor }\n"
+        )
+        assert check_template(validator(), text, ROOT).violations == []
 
     def test_include_path(self) -> None:
         schema = validator().schema

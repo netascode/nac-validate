@@ -9,18 +9,20 @@ but its YAML can be checked before:
 
 - :func:`mask_template` replaces the HCL parts by text of the same length, so
   that every character keeps its line and column. Lines with only directives
-  (``%{ if ... }``, ``%{ endfor }``) become blank, and every interpolation
-  (``${...}``) becomes a placeholder the template-variable alternative of the
+  (``%{ if ... }``, ``%{ endfor }``) and assertions (``${fail(...)}``) become
+  blank, and every interpolation (``${...}``, on its first line) becomes a placeholder the template-variable alternative of the
   schema (``regex("^.*[\\$\\%]\\{.*$")``) accepts. It also checks that the
   directives are balanced.
 - :func:`check_template` validates the masked YAML against the part of the
   schema the template renders into. The body of a loop is checked once, and
-  keys repeated in different branches of an ``if`` are no error.
+  keys repeated in different branches of an ``if`` are no error, nor are
+  duplicate items there or duplicates of interpolations.
 
 Not checked: keys made by interpolations (``${name}:``), YAML made by an
 interpolation alone on its line (``${indent(2, yamlencode(x))}``, where the
 template only parses without it; keys missing beside it are warnings too),
-and directives in the middle of a line; they are reported as warnings.
+and directives in the middle of a line (left out too if the template only
+parses without them); they are reported as warnings.
 
 :func:`template_findings` gives the problems and violations of a template with
 their lines and columns, and :func:`find_templates` the templates of paths,
@@ -32,7 +34,7 @@ from __future__ import annotations
 import bisect
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -219,20 +221,23 @@ def mask_template(text: str) -> MaskedTemplate:
             # plain. One of 4 characters (${x}) becomes '${', which the
             # template-variable alternative of the schema accepts as well
             if flow.whole_value(text, masked, i, end):
-                if end - i >= 5:
-                    _fill(masked, i, end, '"${', '}"')
+                if _placeable(text, i, end, 5):
+                    _fill_interpolation(text, masked, i, end, '"${', '}"')
                 else:
-                    _fill(masked, i, end, "'${", "'")
+                    _fill_interpolation(text, masked, i, end, "'${", "'")
             else:
-                _fill(masked, i, end, "${", "}")
+                _fill_interpolation(text, masked, i, end, "${", "}")
         else:
             keyword = content.split(None, 1)[0] if content else ""
             expression = content[len(keyword) :].strip()
             directives.append(Directive(i, end, line, column, keyword, expression))
             _fill(masked, i, end, " ", " ")
         i = end
+    assertions = _assertions(text, interpolations, directives, lines)
+    for x in assertions:
+        _fill(masked, x.start, x.end, " ", " ")
     problems += _balance(directives, lines)
-    problems += _inline_directives(text, directives, lines)
+    problems += _inline_directives(text, [*directives, *assertions], lines)
     problems += _interpolated_keys(text, interpolations, lines)
     return MaskedTemplate(
         "".join(masked), tuple(interpolations), tuple(directives), tuple(problems)
@@ -247,6 +252,58 @@ def _fill(masked: list[str], start: int, end: int, first: str, last: str) -> Non
     if first != " ":
         masked[start : start + len(first)] = list(first)
         masked[end - len(last) : end] = list(last)
+
+
+def _placeable(text: str, start: int, end: int, width: int) -> bool:
+    """Whether the first line of an interpolation has room for a placeholder."""
+    newline = text.find("\n", start, end)
+    return (newline if newline >= 0 else end) - start >= width
+
+
+def _fill_interpolation(
+    text: str, masked: list[str], start: int, end: int, first: str, last: str
+) -> None:
+    """Mask an interpolation, one over several lines on its first line.
+
+    The lines it continues on become blank, so that what follows it keeps its
+    indentation: ``${join(",",`` and ``  [a, b])}`` become ``${________}``
+    and a blank line.
+    """
+    newline = text.find("\n", start, end)
+    if newline >= 0 and newline - start >= len(first) + len(last):
+        _fill(masked, start, newline, first, last)
+        _fill(masked, newline, end, " ", " ")
+    else:
+        _fill(masked, start, end, first, last)
+
+
+def _assertions(
+    text: str,
+    interpolations: list[Interpolation],
+    directives: list[Directive],
+    lines: _Lines,
+) -> list[Interpolation]:
+    """The ``${fail(...)}`` of lines with directives and nothing else, e.g.
+    ``%{ if x < 0 }${fail("x is negative")}%{ endif }``.
+
+    They render to nothing or stop rendering, so they are left out like the
+    directives.
+    """
+    found: list[Interpolation] = []
+    directive_lines = {d.line for d in directives}
+    for line in directive_lines:
+        start = lines.starts[line]
+        end = lines.starts[line + 1] if line + 1 < len(lines.starts) else len(text)
+        on_line = [x for x in interpolations if start <= x.start and x.end <= end]
+        if not on_line or not all(x.expression.startswith("fail(") for x in on_line):
+            continue
+        rest = list(text[start:end])
+        for part in [*on_line, *(d for d in directives if d.line == line)]:
+            for j in range(part.start - start, min(part.end, end) - start):
+                rest[j] = " "
+        if not "".join(rest).strip():
+            found += on_line
+    return found
 
 
 class _FlowTracker:
@@ -338,18 +395,23 @@ def _balance(directives: list[Directive], lines: _Lines) -> list[TemplateProblem
 
 
 def _problem(
-    d: Directive, message: str, severity: Severity = "error"
+    d: Directive | Interpolation, message: str, severity: Severity = "error"
 ) -> TemplateProblem:
     width = d.end - d.start
     return TemplateProblem(d.line, d.column, d.column + width, message, severity)
 
 
+# Warning about a line with directives and YAML
+_INLINE_DIRECTIVE = "A directive in the middle of a line is not checked"
+
+
 def _inline_directives(
-    text: str, directives: list[Directive], lines: _Lines
+    text: str, directives: Sequence[Directive | Interpolation], lines: _Lines
 ) -> list[TemplateProblem]:
-    """Warn about directives sharing their line with YAML, which isn't checked as rendered."""
+    """Warn about directives sharing their line with YAML, which isn't checked
+    as rendered. Assertions on the line (``${fail(...)}``) are no YAML."""
     problems = []
-    spans: dict[int, list[Directive]] = {}
+    spans: dict[int, list[Directive | Interpolation]] = {}
     for d in directives:
         spans.setdefault(d.line, []).append(d)
     for line, found in spans.items():
@@ -360,13 +422,7 @@ def _inline_directives(
             for j in range(d.start - start, min(d.end, end) - start):
                 rest[j] = " "
         if "".join(rest).strip():
-            problems.append(
-                _problem(
-                    found[0],
-                    "A directive in the middle of a line is not checked",
-                    "warning",
-                )
-            )
+            problems.append(_problem(found[0], _INLINE_DIRECTIVE, "warning"))
     return problems
 
 
@@ -447,17 +503,21 @@ def check_template(
     yaml = YAML(typ="rt")
     # Keys may repeat in different branches of an if
     yaml.allow_duplicate_keys = True
-    # Interpolations alone on their lines that make YAML, e.g. keys with
-    # ${indent(2, yamlencode(x))}, if the template only parses without them
+    # If the template only parses without them: interpolations alone on their
+    # lines that make YAML, e.g. keys with ${indent(2, yamlencode(x))}, and
+    # lines with directives and YAML, which have a warning already (the
+    # directives leave the YAML indented as it is not rendered)
     generated: list[Interpolation] = []
+    blanked: set[int] = set()
     try:
         document = yaml.load(masked.text)
     except MarkedYAMLError:
         generated = _alone_on_line(text, masked.interpolations)
+        blanked = {p.line for p in masked.problems if p.message == _INLINE_DIRECTIVE}
         try:
-            if not generated:
+            if not generated and not blanked:
                 raise
-            document = yaml.load(_blank(masked.text, generated))
+            document = yaml.load(_blank(masked.text, generated, blanked))
         except MarkedYAMLError as e:
             # The error without them, if it isn't theirs
             mark = e.problem_mark or e.context_mark
@@ -490,13 +550,19 @@ def check_template(
         # A key made by an interpolation has its own warning
         if any(isinstance(p, str) and "${" in p for p in below):
             continue
+        # Duplicates of interpolations can't be told before rendering, nor
+        # duplicates in items of different branches of an if
+        if v.message.startswith(_DUPLICATE) and (
+            "${" in v.message or _across_branches(document, below, masked.directives)
+        ):
+            continue
         line, _column = _position(document, below)
         # A key the schema doesn't define, or a missing one, is wrong whatever
-        # its value renders to
+        # its value renders to, unless YAML left out may have it
         placeholder = (
             v.message not in _KEY_ERRORS
             and (_is_placeholder(document, below) or line in inline)
-        ) or (bool(generated) and v.message == _MISSING)
+        ) or (bool(generated or blanked) and v.message == _MISSING)
         message = _unmask(masked, text, line, v.message)
         violations.append(TemplateViolation(below, message, placeholder))
     return TemplateCheck(masked, document, violations, problems)
@@ -523,12 +589,69 @@ def _alone_on_line(
     return alone
 
 
-def _blank(text: str, interpolations: Sequence[Interpolation]) -> str:
-    """A masked template with interpolations replaced by spaces, but newlines."""
+def _blank(
+    text: str, interpolations: Sequence[Interpolation], lines: Iterable[int] = ()
+) -> str:
+    """A masked template with interpolations and lines replaced by spaces,
+    but newlines."""
     chars = list(text)
     for x in interpolations:
         _fill(chars, x.start, x.end, " ", " ")
+    starts = _Lines(text).starts
+    for line in lines:
+        end = starts[line + 1] if line + 1 < len(starts) else len(text)
+        _fill(chars, starts[line], end, " ", " ")
     return "".join(chars)
+
+
+# Yamale's errors about duplicates of primary keys and unique values
+_DUPLICATE = "Duplicate "
+
+
+def _across_branches(
+    document: Any, path: KeyPath, directives: Sequence[Directive]
+) -> bool:
+    """Whether items of the list at a path are in different branches of an if,
+    so that only one of them is rendered."""
+    value = document
+    for segment in path:
+        try:
+            value = value[segment]
+        except (KeyError, IndexError, TypeError):
+            return False
+    if not isinstance(value, list):
+        return False
+    branches = [
+        _branch(directives, _position(document, (*path, i))[0])
+        for i in range(len(value))
+    ]
+    return any(
+        _exclusive(a, b) for k, a in enumerate(branches) for b in branches[k + 1 :]
+    )
+
+
+def _branch(directives: Sequence[Directive], line: int) -> dict[int, int]:
+    """The branches of ifs a line is in: the index of each if around it and
+    the number of its ``else`` before the line."""
+    stack: list[tuple[Directive, int, int]] = []
+    for index, d in enumerate(directives):
+        if d.line >= line:
+            break
+        if d.keyword in _OPEN:
+            stack.append((d, index, 0))
+        elif d.keyword == "else" and stack and stack[-1][0].keyword == "if":
+            top, top_index, branch = stack[-1]
+            stack[-1] = (top, top_index, branch + 1)
+        elif (
+            d.keyword in _CLOSE and stack and stack[-1][0].keyword == _CLOSE[d.keyword]
+        ):
+            stack.pop()
+    return {index: branch for d, index, branch in stack if d.keyword == "if"}
+
+
+def _exclusive(a: dict[int, int], b: dict[int, int]) -> bool:
+    """Whether two lines are in different branches of the same if."""
+    return any(index in b and b[index] != branch for index, branch in a.items())
 
 
 def _is_placeholder(document: Any, path: KeyPath) -> bool:
@@ -734,7 +857,7 @@ def _unmask(masked: MaskedTemplate, text: str, line: int, message: str) -> str:
     for x in masked.interpolations:
         if x.line != line:
             continue
-        placeholder = masked.text[x.start : x.end].strip("\"'")
+        placeholder = masked.text[x.start : x.end].strip().strip("\"'")
         if placeholder in message:
             message = message.replace(placeholder, text[x.start : x.end], 1)
     return message
