@@ -27,7 +27,7 @@ from nac_validate.exceptions import (
 )
 from nac_validate.layers import ValidationLayer
 from nac_validate.models import RuleBase, Violation
-from nac_validate.validator import Validator
+from nac_validate.validator import Validator, _ordered_map_keys
 from tests.unit.helpers import (
     artifact_files,
     bundle_files,
@@ -1175,3 +1175,113 @@ class TestFailOn:
 
         with pytest.raises(ValueError, match="Unknown severity 'WARNING'"):
             v.validate_semantics([], rich_output=False, fail_on="WARNING")
+
+
+class TestOutputKeyOrder:
+    """List items in the merged output start with the same keys as in the
+    output of yaml_encode of the Terraform utils provider."""
+
+    def test_write_output(self, tmp_path: Path) -> None:
+        with patch.object(Path, "exists", return_value=False):
+            validator = Validator.from_paths(
+                schema_path=DEFAULT_SCHEMA, rules_path=DEFAULT_RULES
+            )
+        validator.load_data(
+            {
+                "nxos": {
+                    "zeta": {"name": "zz", "id": 1},
+                    "vlans": [
+                        {"name": "v", "id": 10, "description": "d"},
+                        {"name": "w", "order": 2, "description": "d"},
+                        {"description": "d", "name": "x"},
+                        {"z": 1, "a": 2},
+                    ],
+                    "devices": [
+                        {
+                            "cli_templates": [
+                                {"stage": "a", "order": 1, "name": "t", "content": "c"}
+                            ],
+                            "configuration": {"x": 1},
+                            "url": "https://1.1.1.1",
+                            "extra": "e",
+                            "managed": True,
+                            "name": "leaf1",
+                        }
+                    ],
+                }
+            }
+        )
+        output = tmp_path / "out.yaml"
+        validator.write_output([], output)
+        assert output.read_text() == (
+            "---\n"
+            "nxos:\n"
+            "  zeta:\n"
+            "    name: zz\n"
+            "    id: 1\n"
+            "  vlans:\n"
+            "    - id: 10\n"
+            "      name: v\n"
+            "      description: d\n"
+            "    - order: 2\n"
+            "      name: w\n"
+            "      description: d\n"
+            "    - name: x\n"
+            "      description: d\n"
+            "    - z: 1\n"
+            "      a: 2\n"
+            "  devices:\n"
+            "    - name: leaf1\n"
+            "      url: https://1.1.1.1\n"
+            "      managed: true\n"
+            "      configuration:\n"
+            "        x: 1\n"
+            "      cli_templates:\n"
+            "        - order: 1\n"
+            "          stage: a\n"
+            "          name: t\n"
+            "          content: c\n"
+            "      extra: e\n"
+        )
+        # The loaded data is not reordered
+        assert validator.data is not None
+        assert list(validator.data["nxos"]["devices"][0])[0] == "cli_templates"
+
+    @pytest.mark.parametrize(
+        ("value", "parent_key", "in_list", "expected"),
+        [
+            ({"name": 1, "id": 2, "a": 3}, None, False, ["name", "id", "a"]),
+            ({"name": 1, "id": 2, "a": 3}, "x", True, ["id", "name", "a"]),
+            ({"name": 1, "sequence": 2, "a": 3}, "x", True, ["sequence", "name", "a"]),
+            ({"action": 1, "seq": 2}, "x", True, ["seq", "action"]),
+            (
+                {"action": 1, "sequence_number": 2},
+                "x",
+                True,
+                ["sequence_number", "action"],
+            ),
+            ({"action": 1, "sequence_id": 2}, "x", True, ["sequence_id", "action"]),
+            ({"number": 1, "name": 2, "a": 3}, "x", True, ["name", "number", "a"]),
+            ({"a": 1, "number": 2}, "x", True, ["number", "a"]),
+            ({"vrf": 1, "ip": 2, "a": 3}, "x", True, ["ip", "vrf", "a"]),
+            ({"a": 1, "address": 2}, "x", True, ["address", "a"]),
+            ({"vrf": 1, "prefix": 2}, "x", True, ["prefix", "vrf"]),
+            ({"a": 1, "vrf": 2}, "x", True, ["vrf", "a"]),
+            ({"b": 1, "a": 2}, "x", True, ["b", "a"]),
+            ({"b": 1, "id": 2}, "devices", True, ["id", "b"]),
+            (
+                {"z": 1, "configuration": 2, "a": 3, "name": 4},
+                "devices",
+                True,
+                ["name", "configuration", "z", "a"],
+            ),
+        ],
+    )
+    def test_ordered_map_keys(
+        self,
+        value: dict[str, Any],
+        parent_key: str | None,
+        in_list: bool,
+        expected: list[str],
+    ) -> None:
+        assert _ordered_map_keys(value, parent_key, in_list) == expected

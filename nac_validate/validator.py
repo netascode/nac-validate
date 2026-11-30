@@ -1427,11 +1427,69 @@ class Validator:
         )
 
     def write_output(self, input_paths: Sequence[Path | str], path: Path) -> None:
-        """Write loaded YAML data to output file."""
+        """Write loaded YAML data to output file, with the leading keys of list
+        items first (see ``order_keys``)."""
         data = self.data
         if data is None:
             data = self._load_data_from_paths(input_paths)
-        write_yaml_file(data, path)
+        write_yaml_file(order_keys(data), path)
+
+
+# Leading key order of the items of a ``devices`` list in the output
+_DEVICE_KEY_ORDER = ("name", "url", "managed", "configuration", "cli_templates")
+
+# Candidates for the leading key of a list item in the output (the first one
+# present goes first), the keys commonly used as primary key of list items.
+# vrf goes last, as items keyed by ip or prefix may also have a vrf.
+_LIST_ITEM_LEADING_KEYS = (
+    "id",
+    "order",
+    "sequence",
+    "seq",
+    "sequence_number",
+    "sequence_id",
+    "name",
+    "number",
+    "ip",
+    "address",
+    "prefix",
+    "vrf",
+)
+
+
+def _ordered_map_keys(
+    value: Mapping[Any, Any], parent_key: Any, in_list: bool
+) -> list[Any]:
+    """The keys of a map in output order: for list items a leading key goes
+    first: for the items of a ``devices`` list the keys of
+    ``_DEVICE_KEY_ORDER`` (if present), otherwise the first present of
+    ``_LIST_ITEM_LEADING_KEYS``. The other keys keep their order."""
+    leading: list[Any] = []
+    if in_list:
+        if parent_key == "devices":
+            leading = [k for k in _DEVICE_KEY_ORDER if k in value]
+        if not leading:
+            leading = [k for k in _LIST_ITEM_LEADING_KEYS if k in value][:1]
+    rest = [k for k in value if k not in leading]
+    return leading + rest
+
+
+def order_keys(data: Any, parent_key: Any = None, in_list: bool = False) -> Any:
+    """Copy of data with list items starting with the same keys as in the
+    output of the Terraform utils provider's ``yaml_encode``: the first present
+    of ``id``, ``order``, ``sequence``, ``seq``, ``sequence_number``,
+    ``sequence_id``, ``name``, ``number``, ``ip``, ``address``, ``prefix`` and
+    ``vrf``, and for items of a ``devices`` list ``name``, ``url``,
+    ``managed``, ``configuration`` and ``cli_templates``. All other keys keep
+    their order."""
+    if isinstance(data, Mapping):
+        return {
+            k: order_keys(data[k], k)
+            for k in _ordered_map_keys(data, parent_key, in_list)
+        }
+    if isinstance(data, list):
+        return [order_keys(item, parent_key, True) for item in data]
+    return data
 
 
 # A segment of a data path, e.g. ``templates``, ``[name=l2]`` or ``[2]``
