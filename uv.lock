@@ -563,7 +563,7 @@ wheels = [
 
 [[package]]
 name = "nac-validate"
-version = "2.2.0b1"
+version = "2.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "jmespath" },
