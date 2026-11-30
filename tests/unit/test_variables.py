@@ -177,14 +177,15 @@ def test_schema_entries() -> None:
         "template",
     )
     assert schema.variables == {"peers", "settings", "wrong", "missing"}
+    # Python's message for the syntax error depends on its version
+    assert [
+        f.message.startswith("Invalid schema expression: 'int(min=)'.")
+        for f in schema.findings
+        if f.path.endswith(".bad")
+    ] == [True]
     assert {
         (f.severity, f.path.split(".")[-1], f.message) for f in schema.findings
     } >= {
-        (
-            "error",
-            "bad",
-            "Invalid schema expression: 'int(min=)'. expected argument value expression (<unknown>, line 1)",
-        ),
         ("error", "GLOBAL", '"GLOBAL" is a built-in variable and cannot be declared'),
         (
             "error",

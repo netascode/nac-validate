@@ -205,12 +205,14 @@ class VariableSchema:
         self.schema: Schema | None = None
         with warnings.catch_warnings():
             # Regexes are written as in schema.yaml (e.g. '^\d+$'), whose
-            # invalid escape sequences are not reported either
-            warnings.filterwarnings(
-                action="ignore",
-                category=SyntaxWarning,
-                message=r".*invalid escape sequence.*",
-            )
+            # invalid escape sequences are not reported either (a
+            # DeprecationWarning before Python 3.12)
+            for category in (SyntaxWarning, DeprecationWarning):
+                warnings.filterwarnings(
+                    action="ignore",
+                    category=category,
+                    message=r".*invalid escape sequence.*",
+                )
             self._parse(path, raw)
 
     def _parse(self, path: str, raw: Any) -> None:
