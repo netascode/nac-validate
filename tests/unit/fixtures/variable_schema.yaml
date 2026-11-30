@@ -1,0 +1,187 @@
+# Variable schema cases shared by nac-validate (tests/unit/test_variables.py)
+# and terraform-provider-utils (internal/provider/testdata/variable_schema.yaml),
+# which keep identical copies of this file.
+#
+# Each case checks the values of the declared variables against a
+# variable_schema and lists the problems, in any order. Values that only one of
+# them checks (e.g. strings that the renderer converts to a declared int) are
+# tested separately.
+cases:
+  - name: required variable missing
+    schema: {vlan_id: int()}
+    values: {}
+    problems: ['variable "vlan_id" is required']
+
+  - name: optional variable missing
+    schema: {vlan_id: int(required=False)}
+    values: {}
+    problems: []
+
+  - name: optional variable null
+    schema: {vlan_id: int(required=False)}
+    values: {vlan_id: null}
+    problems: []
+
+  - name: required variable null
+    schema: {vlan_id: int()}
+    values: {vlan_id: null}
+    problems: ["variable \"vlan_id\": 'None' is not a int."]
+
+  - name: type error
+    schema: {vlan_id: int()}
+    values: {vlan_id: abc}
+    problems: ["variable \"vlan_id\": 'abc' is not a int."]
+
+  - name: int range
+    schema: {vlan_id: "int(min=1, max=4094)", other: int(min=10)}
+    values: {vlan_id: 5000, other: 3}
+    problems:
+      - 'variable "vlan_id": 5000 is greater than 4094'
+      - 'variable "other": 3 is less than 10'
+
+  - name: num range
+    schema: {ratio: num(max=1.5), weight: num(min=1)}
+    values: {ratio: 2, weight: 0}
+    problems:
+      - 'variable "ratio": 2 is greater than 1.5'
+      - 'variable "weight": 0 is less than 1.0'
+
+  - name: bool
+    schema: {enabled: bool()}
+    values: {enabled: "yes"}
+    problems: ["variable \"enabled\": 'yes' is not a bool."]
+
+  - name: str constraints
+    schema:
+      name: str(min=3)
+      long: str(max=2)
+      plain: str(exclude='/')
+      prefix: str(starts_with='vlan')
+      suffix: str(ends_with='-ap', ignore_case=True)
+      pattern: str(matches='[a-z]+$')
+    values:
+      name: ab
+      long: abc
+      plain: a/b
+      prefix: VLAN10
+      suffix: lobby-AP
+      pattern: abc1
+    problems:
+      - 'variable "name": Length of ab is less than 3'
+      - 'variable "long": Length of abc is greater than 2'
+      - "variable \"plain\": 'a/b' contains excluded character '/'"
+      - 'variable "prefix": VLAN10 does not start with vlan'
+      - 'variable "pattern": abc1 is not a regex match.'
+
+  - name: enum
+    schema: {mode: "enum('access', 'trunk')", one: enum(1)}
+    values: {mode: routed, one: 2}
+    problems:
+      - "variable \"mode\": 'routed' not in ('access', 'trunk')"
+      - "variable \"one\": '2' not in (1,)"
+
+  - name: regex
+    schema:
+      vlan_name: regex('^vlan[0-9]+$')
+      named: "regex('^[a-z]+$', name='lowercase name')"
+      placeholder: regex("^.*[\$\%]\{.*$")
+    values:
+      vlan_name: x
+      named: ABC
+      placeholder: "id-${x}"
+    problems:
+      - "variable \"vlan_name\": 'x' is not a regex match."
+      - "variable \"named\": 'ABC' is not a lowercase name."
+
+  - name: ip
+    schema: {a: ip(), b: ip(version=6), c: ip(), d: ip()}
+    values: {a: 10.0.0.300, b: 10.0.0.1, c: 10.0.0.1/24, d: "2001:db8::1/64"}
+    problems:
+      - "variable \"a\": '10.0.0.300' is not a ip."
+      - 'variable "b": IP version of 10.0.0.1 is not 6'
+
+  - name: mac
+    schema: {a: mac(), b: mac(), c: mac()}
+    values: {a: "00:11:22:33:44:55", b: 0011.2233.4455, c: "00:11-22:33:44:55"}
+    problems: ["variable \"c\": '00:11-22:33:44:55' is not a mac match."]
+
+  - name: list
+    schema: {servers: "list(ip(), min=1)", names: list(str())}
+    values: {servers: [], names: [a, 1]}
+    problems:
+      - 'variable "servers": Length of [] is less than 1'
+      - "variable \"names.1\": '1' is not a str."
+
+  - name: map keys checked before the values
+    schema: {m: "map(int(), key=str(min=2))", n: "map(int(), key=str(min=2))"}
+    values: {m: {a: 1, bb: x}, n: {bb: x}}
+    problems:
+      - 'variable "m": Key error - Length of a is less than 2'
+      - "variable \"n.bb\": 'x' is not a int."
+
+  - name: any reports every alternative
+    schema: {port: "any(int(), str())"}
+    values: {port: true}
+    problems:
+      - "variable \"port\": 'True' is not a int."
+      - "variable \"port\": 'True' is not a str."
+
+  - name: list of includes
+    schema:
+      peers: list(include('peer'))
+      peer:
+        ip: ip()
+        asn: int(min=1)
+        port: int(required=False)
+    values:
+      peers:
+        - {ip: 10.0.0.1, asn: 0}
+        - {ip: x}
+        - {ip: 10.0.0.2, asn: 65000, vrf: blue}
+    problems:
+      - 'variable "peers.0.asn": 0 is less than 1'
+      - "variable \"peers.1.ip\": 'x' is not a ip."
+      - 'variable "peers.1.asn" is required'
+      - 'variable "peers.2.vrf": Unexpected element'
+
+  - name: include not strict
+    schema:
+      peer: include('p', strict=False)
+      p: {ip: ip()}
+    values:
+      peer: {ip: 10.0.0.1, vrf: blue}
+    problems: []
+
+  - name: include that is not a map
+    schema:
+      peer: include('p')
+      p: {ip: ip()}
+    values:
+      peer: 10.0.0.1
+    problems: ["variable \"peer\": '10.0.0.1' is not a map"]
+
+  - name: nested maps and includes in includes
+    schema:
+      settings: include('s')
+      s:
+        syslog:
+          server: ip()
+        peers: list(include('peer'), required=False)
+      peer: {ip: ip()}
+    values:
+      settings:
+        syslog: {}
+        peers: [{ip: bad}]
+    problems:
+      - 'variable "settings.syslog.server" is required'
+      - "variable \"settings.peers.0.ip\": 'bad' is not a ip."
+
+  - name: unknown keywords are ignored
+    schema: {vlan_id: "int(description='The VLAN', ref='x')"}
+    values: {vlan_id: 10}
+    problems: []
+
+  - name: other variables are ignored
+    schema: {vlan_id: int()}
+    values: {vlan_id: 10, other: x}
+    problems: []

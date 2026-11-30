@@ -72,6 +72,7 @@ from .tftpl import (
     include_path,
     template_findings,
 )
+from .variables import variable_findings
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +500,9 @@ class Validator:
         # can't have checked before rendering, which fails nothing
         self.template_count: int = 0
         self.template_warnings: list[SyntaxErrorResult] = []
+        # Warnings of the variable schemas (variable_schema) of the last
+        # syntax validation, which fail nothing
+        self.variable_warnings: list[SyntaxErrorResult] = []
         # Violated rules of the last semantic validation, failing or not
         self.semantic_results: list[SemanticErrorResult] = []
         # Violations suppressed by ignore comments in the data, and comments
@@ -885,6 +889,30 @@ class Validator:
                         SyntaxErrorResult(str(file_path), line, column, finding.message)
                     )
 
+    def _validate_variables(
+        self, data: Any, source: str, files: Sequence[Path] = ()
+    ) -> None:
+        """Check the variable schemas (``variable_schema``) of the merged data.
+
+        Errors are syntax errors, warnings are kept in ``variable_warnings``.
+        Data without variable schemas is not checked. A finding is reported
+        for the file of ``files`` that defines its path, if any, else for
+        ``source``.
+        """
+        loaded: dict[Path, Any] = {}
+        for finding in variable_findings(data):
+            message = f"{finding.path}: {finding.message}"
+            file = _defining_file(finding.path, files, loaded) or source
+            result = SyntaxErrorResult(file, None, None, message)
+            if finding.severity == "error":
+                msg = f"Syntax error '{file}': {message}"
+                logger.debug(msg)
+                self.errors.append(msg)
+                self.structured_syntax_errors.append(result)
+            else:
+                logger.debug("Variable schema warning '%s': %s", file, message)
+                self.variable_warnings.append(result)
+
     def _record_template_error(
         self, file_path: Path, line: int | None, column: int | None, message: str
     ) -> None:
@@ -1107,21 +1135,24 @@ class Validator:
         self.file_count = 0
         self.template_count = 0
         self.template_warnings.clear()
+        self.variable_warnings.clear()
         self._forget_loaded_data()
 
         if self.data is not None:
+            source = (
+                str(resolved_paths[0])
+                if resolved_paths is not None and len(resolved_paths) > 0
+                else "<pre-loaded>"
+            )
             if self.schema is not None:
-                source = (
-                    str(resolved_paths[0])
-                    if resolved_paths is not None and len(resolved_paths) > 0
-                    else "<pre-loaded>"
-                )
                 self._record_schema_errors(
                     source,
                     self.check_model(self.data, strict=strict),
                     self.data,
                     logging.ERROR,
                 )
+            if not self.errors:
+                self._validate_variables(self.data, source)
         else:
             if resolved_paths is None or len(resolved_paths) == 0:
                 return
@@ -1147,10 +1178,20 @@ class Validator:
                     data,
                     logging.DEBUG,
                 )
+            if not self.errors and self.file_count > 0:
+                if self.file_count == 1 and self._file_data is not None:
+                    self._merged_data = (tuple(resolved_paths), self._file_data)
+                self._validate_variables(
+                    self._merged_data_from_paths(resolved_paths),
+                    ", ".join(str(p) for p in resolved_paths),
+                    [f for f, _explicit in find_yaml_files(resolved_paths)],
+                )
             self._validate_templates(resolved_paths, strict)
 
         if rich_output and self.template_warnings:
             print(format_template_warnings(self.template_warnings), file=sys.stderr)
+        if rich_output and self.variable_warnings:
+            print(format_template_warnings(self.variable_warnings), file=sys.stderr)
         if self.errors:
             if rich_output:
                 print(
@@ -1163,7 +1204,8 @@ class Validator:
                         semantic_passed=True,
                         file_count=self.file_count,
                         syntax_error_count=len(self.structured_syntax_errors),
-                        warning_count=len(self.template_warnings),
+                        warning_count=len(self.template_warnings)
+                        + len(self.variable_warnings),
                     ),
                     file=sys.stderr,
                 )
@@ -1290,7 +1332,8 @@ class Validator:
                         suppressed=self.suppressed,
                         unused_ignores=self.unused_ignores,
                         template_count=self.template_count,
-                        warning_count=len(self.template_warnings),
+                        warning_count=len(self.template_warnings)
+                        + len(self.variable_warnings),
                     ),
                     file=sys.stderr,
                 )
@@ -1378,7 +1421,7 @@ class Validator:
                 suppressed=self.suppressed,
                 unused_ignores=self.unused_ignores,
                 template_count=self.template_count,
-                warning_count=len(self.template_warnings),
+                warning_count=len(self.template_warnings) + len(self.variable_warnings),
             ),
             file=sys.stderr,
         )
@@ -1389,3 +1432,60 @@ class Validator:
         if data is None:
             data = self._load_data_from_paths(input_paths)
         write_yaml_file(data, path)
+
+
+# A segment of a data path, e.g. ``templates``, ``[name=l2]`` or ``[2]``
+_PATH_SEGMENT = re.compile(r"\[(\d+)\]|\[([^=\]]+)=([^\]]*)\]|([^.\[\]]+)")
+
+
+def _path_depth(data: Any, path: str) -> int:
+    """The number of segments of a data path (see ``VariableFinding``) that
+    exist in data."""
+    depth = 0
+    current = data
+    for m in _PATH_SEGMENT.finditer(path):
+        index, key, value, name = m.groups()
+        if index is not None:
+            if not isinstance(current, list) or int(index) >= len(current):
+                break
+            current = current[int(index)]
+        elif key is not None:
+            if not isinstance(current, list):
+                break
+            current = next(
+                (
+                    item
+                    for item in current
+                    if isinstance(item, Mapping) and str(item.get(key)) == value
+                ),
+                None,
+            )
+            if current is None:
+                break
+        else:
+            if not isinstance(current, Mapping) or name not in current:
+                break
+            current = current[name]
+        depth += 1
+    return depth
+
+
+def _defining_file(
+    path: str, files: Sequence[Path], loaded: dict[Path, Any]
+) -> str | None:
+    """The file that defines most of a data path, e.g. the file of the template
+    of ``nxos.templates[name=l2].variable_schema``; the first one of equals.
+    None if no file defines more than its first segment. loaded caches the
+    data of the files."""
+    best: str | None = None
+    best_depth = 1
+    for file in files:
+        if file not in loaded:
+            try:
+                loaded[file] = load_yaml_files([file], typ="safe")
+            except (MarkedYAMLError, OSError):  # reported by the syntax check
+                loaded[file] = None
+        depth = _path_depth(loaded[file], path)
+        if depth > best_depth:
+            best, best_depth = str(file), depth
+    return best

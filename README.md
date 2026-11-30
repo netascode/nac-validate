@@ -128,6 +128,40 @@ templates:
     root: device_configuration
 ```
 
+## Variable Schemas
+
+Templates, device groups and `global` can declare their template variables in a `variable_schema`. String entries are variables, as one-line Yamale expressions; map entries are includes for structured values, local to their `variable_schema`:
+
+```yaml
+nxos:
+  device_groups:
+    - name: LEAFS
+      variable_schema:
+        loopback0_ip: ip()             # every member device must have it
+  templates:
+    - name: service_l2
+      type: model
+      variables:                       # defaults, lowest precedence
+        rt_imports: []
+      variable_schema:
+        vlan_id: int(min=1, max=4094)
+        vlan_name: str(max=32, required=False)
+        rt_imports: list(str())
+        peers: list(include('peer'), required=False)
+        peer:
+          ip: ip()
+          asn: int(min=1, max=4294967295)
+      configuration: ...
+```
+
+They are checked with the syntax validation of the merged data, for any architecture (device models with `global`, `device_groups`, `devices` and `template_instances`, and Meraki templates with inheritance). Data without `variable_schema` is not checked.
+
+- Errors fail syntax validation: expressions that don't parse, includes that aren't defined, template defaults (the template's `variables`) of the wrong type, and variables a template uses (`${...}`, `%{...}`) without declaring them. The scan of the template content is conservative: it can miss a reference, but never reports a false one. File templates are not scanned.
+- On device models, the variables a template sees where it is applied are resolved and validated: the variables of `global`, the device groups and the device, deep merged, with the template defaults below them and the instance and item variables of template instances on top. Required variables, their types, and instance or item variables the template doesn't declare are errors, and so are the resolved variables of every device that don't satisfy the `variable_schema` of `global` and of its device groups. Each distinct set of values is validated once.
+- Warnings: unused declarations and includes, Meraki network and device variables that no applied template declares (if every applied template has a `variable_schema`), and Meraki templates declaring a variable of a parent template with another type. They are listed in `variable_warnings` in the JSON output and don't fail validation.
+
+Values only known when rendering are not checked: values with `${...}` or `%{...}`, and strings the renderer converts to a declared `int`, `num` or `bool` (e.g. of `!env` tags).
+
 ## How It Works
 
 Syntactic validation is done by basic YAML syntax validation (e.g., indentation) and by providing a [Yamale](https://github.com/23andMe/Yamale) schema and validating all YAML files against that schema. Semantic validation is done by providing a set of rules (implemented in Python) which are then validated against the YAML data. Every rule is implemented as a Python class and should be placed in a `.py` file located in the `--rules` path.
@@ -442,7 +476,7 @@ Output structure:
 
 `semantic_errors` lists every violated rule, including those below the `--fail-on` threshold; `blocking` tells whether the rule's violations fail validation.
 
-Syntax errors of [templates](#templates) have a `line` and `column`; their warnings are listed in `template_warnings`, with the same fields.
+Syntax errors of [templates](#templates) have a `line` and `column`; their warnings are listed in `template_warnings`, with the same fields. Warnings of [variable schemas](#variable-schemas) are listed in `variable_warnings`.
 
 With [ignore comments](#ignore-comments), `suppressed` lists the suppressed violations (with the comment's file, line and reason) and `unused_ignores` the comments that suppressed nothing.
 
