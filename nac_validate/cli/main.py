@@ -133,8 +133,8 @@ def semantic_json(
 ) -> dict[str, Any]:
     """Build the JSON output for semantic validation results.
 
-    ``suppressed``, ``unused_ignores`` and ``template_warnings`` are added when
-    the validator has any.
+    ``suppressed``, ``unused_ignores``, ``template_warnings`` and
+    ``variable_warnings`` are added when the validator has any.
     """
     output: dict[str, Any] = {
         "syntax_errors": [],
@@ -160,9 +160,12 @@ def semantic_json(
 def with_template_warnings(
     output: dict[str, Any], validator: nac_validate.validator.Validator | None
 ) -> dict[str, Any]:
-    """Add the validator's template warnings, if any, to a JSON output."""
+    """Add the validator's template and variable schema warnings, if any, to a
+    JSON output."""
     if validator is not None and validator.template_warnings:
         output["template_warnings"] = [asdict(w) for w in validator.template_warnings]
+    if validator is not None and validator.variable_warnings:
+        output["variable_warnings"] = [asdict(w) for w in validator.variable_warnings]
     return output
 
 
@@ -300,6 +303,7 @@ def main(
             or validator.suppressed
             or validator.unused_ignores
             or validator.template_warnings
+            or validator.variable_warnings
         ):
             print(
                 json.dumps(

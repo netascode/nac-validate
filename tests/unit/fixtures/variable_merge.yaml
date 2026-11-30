@@ -1,0 +1,83 @@
+# Variable merge cases shared by nac-validate (tests/unit/test_variables.py)
+# and terraform-provider-utils (internal/provider/testdata/variable_merge.yaml),
+# which keep identical copies of this file.
+#
+# The levels are deep merged in order, lowest precedence first, and the
+# template defaults are merged below the result. A case either has the
+# expected variables or the conflicting variables ("variable \"x\" (map vs
+# scalar)") of the first level that conflicts.
+cases:
+  - name: maps merged key by key
+    levels:
+      - {syslog: {server: 10.0.0.1, port: 514, vrf: management}}
+      - {syslog: {server: 10.2.0.1}}
+    expected: {syslog: {server: 10.2.0.1, port: 514, vrf: management}}
+
+  - name: lists replaced
+    levels:
+      - {servers: [a, b]}
+      - {servers: [c]}
+    expected: {servers: [c]}
+
+  - name: empty list replaces, empty map keeps
+    levels:
+      - {servers: [a], syslog: {port: 514}}
+      - {servers: [], syslog: {}}
+    expected: {servers: [], syslog: {port: 514}}
+
+  - name: null replaces a value and is replaced
+    levels:
+      - {syslog: {vrf: management}, a: {x: 1}}
+      - {syslog: {vrf: null}, a: null}
+      - {a: {y: 2}}
+    expected: {syslog: {vrf: null}, a: {y: 2}}
+
+  - name: scalars of another type replace
+    levels:
+      - {port: 514}
+      - {port: "1514"}
+    expected: {port: "1514"}
+
+  - name: nested maps
+    levels:
+      - {w: {guest: {ssid: Guest, bw: 0}, corp: Data}}
+      - {w: {guest: {ssid: G2}}}
+    expected: {w: {guest: {ssid: G2, bw: 0}, corp: Data}}
+
+  - name: defaults below the merged levels
+    defaults: {syslog: {port: 514, vrf: management}, level: 5}
+    levels:
+      - {syslog: {server: 10.0.0.1}}
+      - {level: 3}
+    expected: {syslog: {port: 514, vrf: management, server: 10.0.0.1}, level: 3}
+
+  - name: a null that a higher level replaces does not unset a default
+    defaults: {s: {port: 514}}
+    levels:
+      - {s: null}
+      - {s: {server: x}}
+    expected: {s: {port: 514, server: x}}
+
+  - name: a merged null unsets a default
+    defaults: {s: {port: 514}}
+    levels:
+      - {s: null}
+    expected: {s: null}
+
+  - name: map and scalar conflict
+    levels:
+      - {syslog: {server: 10.0.0.1}}
+      - {syslog: 10.0.0.2}
+    conflicts: ['variable "syslog" (map vs scalar)']
+
+  - name: list and map conflict, nested
+    levels:
+      - {a: {b: [1]}}
+      - {a: {b: {c: 1}}}
+    conflicts: ['variable "a.b" (list vs map)']
+
+  - name: default and level conflict
+    defaults: {servers: {a: 1}}
+    levels:
+      - {servers: [a]}
+    conflicts: ['variable "servers" (map vs list)']
