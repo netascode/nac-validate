@@ -968,10 +968,16 @@ class _Meraki:
                 declared |= parent_schema.variables
                 self._check_overrides(schema, parent_schema, parent)
             # A declaration is used where the family uses the variable: a child
-            # overrides it for its parents too
+            # overrides it for its parents too. The family are the templates
+            # combined with it by inheritance: its parents, the templates
+            # inheriting from it and their other parents (siblings)
+            family = {*ancestors[name], *descendants[name]}
+            for descendant in descendants[name]:
+                family.update(ancestors[descendant])
+            family.discard(name)
             used_elsewhere: set[str] = set()
             complete = refs[name].complete
-            for relative in [*ancestors[name], *descendants[name]]:
+            for relative in sorted(family):
                 used_elsewhere |= refs[relative].names
                 complete = complete and refs[relative].complete
             _check_references(

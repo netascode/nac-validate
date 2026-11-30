@@ -490,6 +490,47 @@ def test_meraki() -> None:
     ]
 
 
+def test_meraki_siblings_use_declarations() -> None:
+    """A declaration used by a template combined with it by a common child
+    (a sibling) is not unused, one used by an unrelated template is."""
+    text = """
+meraki:
+  templates:
+    networks:
+      - name: addressing
+        type: model
+        variable_schema:
+          site: int()
+        configuration:
+          name: x
+      - name: inventory
+        type: model
+        variable_schema:
+          site: int()
+        configuration:
+          notes: ${site}
+      - name: branch
+        type: model
+        templates: [addressing, inventory]
+      - name: other
+        type: model
+        variable_schema:
+          zone: str()
+        configuration:
+          name: x
+      - name: user
+        type: model
+        variable_schema:
+          zone: str()
+        configuration:
+          notes: ${zone}
+"""
+    assert messages(text, "warning") == [
+        "meraki.templates.networks[name=other].variable_schema.zone: "
+        'variable "zone" is declared but not used by template "other"'
+    ]
+
+
 def test_meraki_defaults_of_family() -> None:
     """Template defaults are checked against the declarations of the template
     (int and num are compatible overrides)."""
