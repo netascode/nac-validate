@@ -1,4 +1,4 @@
-## Unreleased
+## 2.3.1
 
 - Leave out a `${fail(...)}` alone on its line when checking templates, e.g. in the branch of an `if` on the lines around it, like one on the line of its directive (`%{ if x }${fail("...")}%{ endif }`): it renders to nothing or stops rendering, so it is no longer reported as YAML made by an interpolation. Such assertions may also be followed by a comment and continue on further lines, and a comment beside a directive is no longer reported as a directive in the middle of a line
 
