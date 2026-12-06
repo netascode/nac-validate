@@ -125,6 +125,55 @@ class TestMask:
         assert masked.text.split("\n")[0].strip() == ""
         assert masked.problems == ()
 
+    def test_assertions_alone_on_their_line_are_left_out(self) -> None:
+        text = (
+            "%{ for d in l ~}\n"
+            "  %{~ if d < 0 ~}\n"
+            '    ${fail("${d} is negative")}\n'
+            "  %{~ endif ~}\n"
+            "%{ endfor ~}\n"
+            '${fail("always")}\n'
+            "mode: a\n"
+        )
+        masked = mask_template(text)
+        assert masked.text.split("\n")[2].strip() == ""
+        assert masked.text.split("\n")[5].strip() == ""
+        assert masked.problems == ()
+
+    def test_assertions_with_a_comment_or_over_lines(self) -> None:
+        text = (
+            "%{ if a ~}\n"
+            '  ${fail("a")} # why\n'
+            "%{ endif ~}\n"
+            "%{ if b ~}\n"
+            "  ${fail(\n"
+            '    "b")}\n'
+            "%{ endif ~}\n"
+            '%{ if c }${fail(\n  "c")}%{ endif } # why\n'
+            "mode: a\n"
+        )
+        masked = mask_template(text)
+        assert [x.expression for x in masked.assertions] == [
+            'fail("a")',
+            'fail(\n    "b")',
+            'fail(\n  "c")',
+        ]
+        assert masked.text.split("\n")[1].strip() == "# why"
+        assert all(not line.strip() for line in masked.text.split("\n")[4:6])
+        assert masked.problems == ()
+
+    def test_comments_beside_directives_are_no_yaml(self) -> None:
+        masked = mask_template("%{ if x } # why\nmode: a\n%{ endif }\n")
+        assert masked.problems == ()
+
+    def test_other_interpolations_alone_on_their_line_are_not_assertions(
+        self,
+    ) -> None:
+        """They render YAML, as does a fail() beside YAML on its line."""
+        for line in ['${x ? "a: 1" : fail("y")}', '- ${fail("y")}']:
+            masked = mask_template(f"{line}\nmode: a\n")
+            assert masked.text.split("\n")[0].strip() != ""
+
     def test_assertions_beside_yaml(self) -> None:
         masked = mask_template('mode: a %{ if x }${fail("y")}%{ endif }\n')
         assert [p.message for p in masked.problems] == [
@@ -272,6 +321,36 @@ class TestCheck:
             (("vlans", 0, "bogus"), "Unexpected element", False),
             (("vlans", 0, "id"), "Required field missing", True),
         }
+
+    def test_assertions_alone_on_their_line_make_no_yaml(self) -> None:
+        """A fail() indented in the branch of an if renders nothing."""
+        text = (
+            "%{ for d in DEVICES ~}\n"
+            "  %{~ if !can(d.variables.node_id) ~}\n"
+            '    ${fail("node_id is required for ${d.name}")}\n'
+            "  %{~ endif ~}\n"
+            "%{ endfor ~}\n"
+            "\n"
+            "mode: a\n"
+        )
+        result = check_template(validator(), text, ROOT)
+        assert result.problems == []
+        assert result.document == {"mode": "a"}
+
+    def test_assertions_beside_yaml_made_by_an_interpolation(self) -> None:
+        """Only the interpolation that makes YAML is reported, not the fail()."""
+        text = (
+            "%{ if x ~}\n"
+            '    ${fail("a")}\n'
+            "%{ endif ~}\n"
+            "vlans:\n"
+            "  - name: a\n"
+            "    ${indent(4, extra)}\n"
+        )
+        result = check_template(validator(), text, ROOT)
+        assert [(p.line, p.message) for p in result.problems] == [
+            (5, "YAML made by an interpolation is not checked")
+        ]
 
     def test_yaml_error_beside_an_interpolation_alone_on_its_line(self) -> None:
         text = "a:\n  b: 1\n  ${x}\nmode: [a\n"

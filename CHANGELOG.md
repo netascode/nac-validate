@@ -1,3 +1,7 @@
+## Unreleased
+
+- Leave out a `${fail(...)}` alone on its line when checking templates, e.g. in the branch of an `if` on the lines around it, like one on the line of its directive (`%{ if x }${fail("...")}%{ endif }`): it renders to nothing or stops rendering, so it is no longer reported as YAML made by an interpolation. Such assertions may also be followed by a comment and continue on further lines, and a comment beside a directive is no longer reported as a directive in the middle of a line
+
 ## 2.3.0
 
 - Support the `set` directive of templates (`%{ set name = expression }`, Terraform utils provider 2.7.0): templates (`*.tftpl`) using it are checked like other directives, and malformed ones (no name, a reserved name such as `for`, or no expression) are errors. The reference scan of variable schemas treats its name as bound until the end of the enclosing `if` or `else` branch, `for` body or template, and checks the references of its expression. Before, a `set` directive was an unknown directive, and the scan skipped the rest of the template

@@ -142,6 +142,8 @@ class MaskedTemplate:
     interpolations: tuple[Interpolation, ...] = ()
     directives: tuple[Directive, ...] = ()
     problems: tuple[TemplateProblem, ...] = ()
+    # The interpolations left out as assertions (``${fail(...)}``)
+    assertions: tuple[Interpolation, ...] = ()
 
 
 class _Lines:
@@ -261,7 +263,11 @@ def mask_template(text: str) -> MaskedTemplate:
     problems += _inline_directives(text, [*directives, *assertions], lines)
     problems += _interpolated_keys(text, interpolations, lines)
     return MaskedTemplate(
-        "".join(masked), tuple(interpolations), tuple(directives), tuple(problems)
+        "".join(masked),
+        tuple(interpolations),
+        tuple(directives),
+        tuple(problems),
+        tuple(assertions),
     )
 
 
@@ -304,27 +310,47 @@ def _assertions(
     directives: list[Directive],
     lines: _Lines,
 ) -> list[Interpolation]:
-    """The ``${fail(...)}`` of lines with directives and nothing else, e.g.
-    ``%{ if x < 0 }${fail("x is negative")}%{ endif }``.
+    """The ``${fail(...)}`` of lines with nothing else but directives, e.g.
+    ``%{ if x < 0 }${fail("x is negative")}%{ endif }``, or alone on their
+    line, e.g. in the branch of an ``if`` on the lines around it. A comment may
+    follow them, and they may continue on further lines.
 
     They render to nothing or stop rendering, so they are left out like the
     directives.
     """
     found: list[Interpolation] = []
-    directive_lines = {d.line for d in directives}
-    for line in directive_lines:
+    candidate_lines = {d.line for d in directives} | {
+        x.line for x in interpolations if x.expression.startswith("fail(")
+    }
+    for line in sorted(candidate_lines):
         start = lines.starts[line]
-        end = lines.starts[line + 1] if line + 1 < len(lines.starts) else len(text)
-        on_line = [x for x in interpolations if start <= x.start and x.end <= end]
+        end = _line_end(text, start)
+        # The parts starting on the line, and on the lines they continue on
+        while True:
+            parts: list[Interpolation | Directive] = [
+                *(x for x in interpolations if start <= x.start < end),
+                *(d for d in directives if start <= d.start < end),
+            ]
+            last = max((p.end for p in parts), default=end)
+            if last <= end:
+                break
+            end = _line_end(text, last)
+        on_line = [p for p in parts if isinstance(p, Interpolation)]
         if not on_line or not all(x.expression.startswith("fail(") for x in on_line):
             continue
         rest = list(text[start:end])
-        for part in [*on_line, *(d for d in directives if d.line == line)]:
-            for j in range(part.start - start, min(part.end, end) - start):
+        for part in parts:
+            for j in range(part.start - start, part.end - start):
                 rest[j] = " "
-        if not "".join(rest).strip():
-            found += on_line
+        if re.fullmatch(r"(#.*)?", "".join(rest).strip()):
+            found += [x for x in on_line if x not in found]
     return found
+
+
+def _line_end(text: str, offset: int) -> int:
+    """The offset after the line an offset is on, including its newline."""
+    newline = text.find("\n", offset)
+    return newline + 1 if newline >= 0 else len(text)
 
 
 class _FlowTracker:
@@ -450,7 +476,8 @@ def _inline_directives(
     text: str, directives: Sequence[Directive | Interpolation], lines: _Lines
 ) -> list[TemplateProblem]:
     """Warn about directives sharing their line with YAML, which isn't checked
-    as rendered. Assertions on the line (``${fail(...)}``) are no YAML."""
+    as rendered. Assertions on the line (``${fail(...)}``) and a comment are no
+    YAML."""
     problems = []
     spans: dict[int, list[Directive | Interpolation]] = {}
     for d in directives:
@@ -459,10 +486,11 @@ def _inline_directives(
         start = lines.starts[line]
         end = lines.starts[line + 1] - 1 if line + 1 < len(lines.starts) else len(text)
         rest = list(text[start:end])
-        for d in found:
-            for j in range(d.start - start, min(d.end, end) - start):
+        # Also the parts continuing from lines above
+        for d in directives:
+            for j in range(max(d.start, start) - start, min(d.end, end) - start):
                 rest[j] = " "
-        if "".join(rest).strip():
+        if not re.fullmatch(r"(#.*)?", "".join(rest).strip()):
             problems.append(_problem(found[0], _INLINE_DIRECTIVE, "warning"))
     return problems
 
@@ -558,7 +586,11 @@ def check_template(
     try:
         document = yaml.load(masked.text)
     except MarkedYAMLError:
-        generated = _alone_on_line(text, masked.interpolations)
+        generated = [
+            x
+            for x in _alone_on_line(text, masked.interpolations)
+            if x not in masked.assertions
+        ]
         blanked = {p.line for p in masked.problems if p.message == _INLINE_DIRECTIVE}
         try:
             if not generated and not blanked:
