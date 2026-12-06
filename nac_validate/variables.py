@@ -66,12 +66,12 @@ from typing import Any, Literal
 from yamale.schema import Schema
 from yamale.validators import Validator
 
-from .tftpl import _expression_end, _string_end
+from .tftpl import _CLOSE, _directive_keyword, _expression_end, _string_end
 
 VARIABLE_SCHEMA = "variable_schema"
 
 #: Variables the renderer adds, which cannot be declared
-BUILTIN_VARIABLES = frozenset({"GLOBAL", "DEVICES", "DEVICE"})
+BUILTIN_VARIABLES = frozenset({"GLOBAL", "DEVICES", "DEVICE", "ITEMS"})
 
 Severity = Literal["error", "warning"]
 
@@ -357,6 +357,10 @@ _FOR_DIRECTIVE = re.compile(
     r"^for\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:,\s*([A-Za-z_][A-Za-z0-9_]*))?\s+in\s+(.+)$",
     re.DOTALL,
 )
+_SET_DIRECTIVE = re.compile(
+    r"^set\s+([A-Za-z_][A-Za-z0-9_-]*)\s*=(?!=)\s*(\S.*)$",
+    re.DOTALL,
+)
 
 
 @dataclass
@@ -375,16 +379,20 @@ class References:
 def scan_template(text: str, bound: frozenset[str] = frozenset()) -> References:
     """Find the root variable names a template text references.
 
-    ``bound`` are names bound by enclosing ``for`` loops. Function names,
-    attributes (``a.b``), object keys, loop variables and keywords are not
+    ``bound`` are names bound around the text, e.g. by enclosing ``for``
+    loops. Function names, attributes (``a.b``), object keys, loop variables,
+    names bound by ``%{ set name = ... }`` (until the end of the enclosing
+    ``if`` or ``else`` branch, ``for`` body or template) and keywords are not
     references. An expression that can't be scanned is skipped (and the
     result marked incomplete), and so is the rest of a template whose
-    ``%{ for }`` can't be scanned.
+    ``%{ for }``, ``%{ set }`` or block structure can't be scanned.
     """
     refs = References()
     if "${" not in text and "%{" not in text:
         return refs
-    scopes: list[frozenset[str]] = []
+    # Names bound per enclosing block: the template, then the open if and for
+    # directives (loop variables and set names)
+    frames: list[tuple[str, set[str]]] = [("template", set())]
     i, n = 0, len(text)
     while i < n:
         if text.startswith(("$${", "%%{"), i):
@@ -399,26 +407,40 @@ def scan_template(text: str, bound: frozenset[str] = frozenset()) -> References:
             return refs
         body = text[i + 2 : end - 1].strip()
         body = body.removeprefix("~").removesuffix("~").strip()
-        current = bound.union(*scopes)
+        current = bound.union(*(names for _, names in frames))
         if text[i] == "$":
             refs.add(scan_expression(body, current))
         else:
-            keyword = body.split(None, 1)[0] if body else ""
+            keyword = _directive_keyword(body)
             if keyword == "for":
                 match = _FOR_DIRECTIVE.match(body)
                 if not match:
                     refs.complete = False
                     return refs
                 refs.add(scan_expression(match[3], current))
-                scopes.append(frozenset(n for n in (match[1], match[2]) if n))
-            elif keyword == "endfor":
-                if not scopes:
-                    refs.complete = False
-                    return refs
-                scopes.pop()
+                frames.append(("for", {n for n in (match[1], match[2]) if n}))
             elif keyword == "if":
                 refs.add(scan_expression(body[2:], current))
-            elif keyword not in ("else", "endif"):
+                frames.append(("if", set()))
+            elif keyword == "set":
+                match = _SET_DIRECTIVE.match(body)
+                if not match:
+                    refs.complete = False
+                    return refs
+                # The expression is evaluated before the name is bound
+                refs.add(scan_expression(match[2], current))
+                frames[-1][1].add(match[1])
+            elif keyword == "else":
+                if frames[-1][0] != "if":
+                    refs.complete = False
+                    return refs
+                frames[-1] = ("if", set())
+            elif keyword in _CLOSE:
+                if frames[-1][0] != _CLOSE[keyword]:
+                    refs.complete = False
+                    return refs
+                frames.pop()
+            else:
                 refs.complete = False
                 return refs
         i = end

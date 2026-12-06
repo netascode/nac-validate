@@ -9,11 +9,11 @@ but its YAML can be checked before:
 
 - :func:`mask_template` replaces the HCL parts by text of the same length, so
   that every character keeps its line and column. Lines with only directives
-  (``%{ if ... }``, ``%{ endfor }``) and assertions (``${fail(...)}``) become
+  (``%{ if ... }``, ``%{ set ... }``, ``%{ endfor }``) and assertions (``${fail(...)}``) become
   blank, and every interpolation (``${...}``, on its first line) becomes a
   placeholder the template-variable alternative of the schema
   (``regex("^.*[\\$\\%]\\{.*$")``) accepts. It also checks that the
-  directives are balanced.
+  directives are balanced and that ``set`` directives are well-formed.
 - :func:`check_template` validates the masked YAML against the part of the
   schema the template renders into. The body of a loop is checked once, and
   keys repeated in different branches of an ``if`` are no error, nor are
@@ -78,6 +78,26 @@ DEFAULT_TEMPLATE_ROOT = "device_configuration"
 # Directives opening and closing a block
 _OPEN = {"if": "endif", "for": "endfor"}
 _CLOSE = {"endif": "if", "endfor": "for"}
+
+# A set directive, %{ set name = expression }, binds a name until the end of
+# the enclosing if or else branch, for body or template (utils provider 2.7.0)
+_SET = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=(?!=)\s*(.*)$", re.DOTALL)
+# Names a set directive cannot bind, as in the renderer
+_RESERVED_SET_NAMES = frozenset(
+    {"if", "else", "endif", "for", "endfor", "in", "null", "true", "false"}
+)
+# The keyword of a directive: the name it starts with, as HCL reads it
+# (%{if(a)} is an if directive, %{ set=1 } a set directive)
+_KEYWORD = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+
+
+def _directive_keyword(content: str) -> str:
+    """The keyword of the content of a ``%{ ... }``, without ``~`` and
+    surrounding whitespace: its leading name, else its first word."""
+    match = _KEYWORD.match(content)
+    if match:
+        return match.group()
+    return content.split(None, 1)[0] if content else ""
 
 
 @dataclass(frozen=True)
@@ -229,7 +249,7 @@ def mask_template(text: str) -> MaskedTemplate:
             else:
                 _fill_interpolation(text, masked, i, end, "${", "}")
         else:
-            keyword = content.split(None, 1)[0] if content else ""
+            keyword = _directive_keyword(content)
             expression = content[len(keyword) :].strip()
             directives.append(Directive(i, end, line, column, keyword, expression))
             _fill(masked, i, end, " ", " ")
@@ -384,16 +404,35 @@ def _balance(directives: list[Directive], lines: _Lines) -> list[TemplateProblem
                 stack.pop()
             else:
                 problems.append(_problem(d, f"{d.keyword} without {_CLOSE[d.keyword]}"))
+        elif d.keyword == "set":
+            message = _set_problem(d.expression)
+            if message is not None:
+                problems.append(_problem(d, message))
         else:
             problems.append(
                 _problem(
                     d,
-                    f"Unknown directive {d.keyword!r}, expected if, else, endif, for or endfor",
+                    f"Unknown directive {d.keyword!r}, "
+                    "expected if, else, endif, for, endfor or set",
                 )
             )
     for d in stack:
         problems.append(_problem(d, f"{d.keyword} without {_OPEN[d.keyword]}"))
     return problems
+
+
+def _set_problem(expression: str) -> str | None:
+    """What is wrong with the ``name = expression`` of a set directive."""
+    match = _SET.match(expression)
+    if not match:
+        return "Invalid set directive, expected %{ set name = expression }"
+    if match[1] in _RESERVED_SET_NAMES:
+        return (
+            f"Invalid set directive, {match[1]!r} is a reserved word and cannot be set"
+        )
+    if not match[2].strip():
+        return "Invalid set directive, missing expression after ="
+    return None
 
 
 def _problem(
