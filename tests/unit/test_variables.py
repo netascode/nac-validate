@@ -120,9 +120,20 @@ def test_merge_does_not_modify_inputs() -> None:
         ("${{for k, v in m : k => v}}", {"m"}),
         ("%{ for p in peers ~}${p.ip}${other}%{ endfor ~}", {"peers", "other"}),
         ("%{ if enabled }x%{ else }${y}%{ endif }", {"enabled", "y"}),
+        ("%{if(enabled)}x%{endif}", {"enabled"}),
         ("$${escaped} %%{ if x }", set()),
         ("${a ? b : c} ${true} ${null}", {"a", "b", "c"}),
         ("${GLOBAL.devices} ${DEVICE.name}", {"GLOBAL", "DEVICE"}),
+        ("${ITEMS.network}", {"ITEMS"}),
+        (
+            "%{ set leafs = [for d in DEVICES : d if contains(d.groups, g)] }${leafs}",
+            {"DEVICES", "g"},
+        ),
+        ("%{~ set x = x + 1 ~}${x}", {"x"}),
+        ("%{ for p in ps }%{ set ip = p.ip }${ip}%{ endfor }${ip}", {"ps", "ip"}),
+        ("%{ if a }%{ set v = 1 }${v}%{ else }${v}%{ endif }${v}", {"a", "v"}),
+        ("%{ if a }%{ set v = 1 }${v}%{ endif }", {"a"}),
+        ("%{ set v = 1 }%{ if a }${v}%{ else }${v}%{ endif }${v}", {"a"}),
     ],
 )
 def test_scan_template(text: str, names: set[str]) -> None:
@@ -139,6 +150,12 @@ def test_scan_template(text: str, names: set[str]) -> None:
         "%{ endfor }",
         "${<<EOT\nx\nEOT}",
         "${my-var}",
+        "%{ set }${x}",
+        "%{ set x == 1 }${x}",
+        "%{ set=1 }${x}",
+        "%{ set x = }${x}",
+        "%{ for p in ps }%{ endif }${x}",
+        "%{ else }${x}",
     ],
 )
 def test_scan_template_incomplete(text: str) -> None:
@@ -149,6 +166,36 @@ def test_scan_template_incomplete(text: str) -> None:
 def test_scan_loop_variables_scoped() -> None:
     refs = scan_template("%{ for p in ps }${p}%{ endfor }${p}")
     assert refs.names == {"ps", "p"}
+
+
+def test_set_names_and_items_in_template_with_schema() -> None:
+    """Names of set directives and ITEMS are no undeclared references, but
+    what the expression of a set directive references must be declared."""
+    text = """
+nxos:
+  templates:
+    - name: t
+      type: cli
+      variable_schema:
+        vlan: int()
+      content: |
+        %{ set id = [for n in ITEMS.t : n.variables.vlan if contains(n.devices, DEVICE.name)] }
+        %{ set other = undeclared }
+        vlan ${vlan} ${id} ${other}
+  devices:
+    - name: D1
+"""
+    assert messages(text) == [
+        'nxos.templates[name=t].variable_schema: template "t" uses variable "undeclared", '
+        "which its variable_schema does not declare",
+    ]
+
+
+def test_items_cannot_be_declared() -> None:
+    schema = VariableSchema("t.variable_schema", {"ITEMS": "str()"}, "template")
+    assert [f.message for f in schema.findings] == [
+        '"ITEMS" is a built-in variable and cannot be declared'
+    ]
 
 
 def test_scan_expression_function_and_attribute() -> None:

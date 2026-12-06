@@ -142,8 +142,46 @@ class TestMask:
         assert [(p.line, p.message) for p in masked.problems] == [
             (2, "endif without if"),
             (3, "else without if"),
-            (5, "Unknown directive 'bogus', expected if, else, endif, for or endfor"),
+            (
+                5,
+                "Unknown directive 'bogus', expected if, else, endif, for, endfor or set",
+            ),
             (0, "if without endif"),
+        ]
+
+    def test_set_directives(self) -> None:
+        text = (
+            "%{ set leafs = [for d in DEVICES : d if d.leaf] }\n"
+            "%{ if a }\n"
+            "%{~ set x = 1 ~}\n"
+            "%{ endif }\n"
+            "hostname: ${x}\n"
+        )
+        masked = mask_template(text)
+        assert masked.problems == ()
+        assert masked.text.splitlines()[:4] == [
+            " " * len(s) for s in text.splitlines()[:4]
+        ]
+
+    def test_invalid_set_directives(self) -> None:
+        masked = mask_template(
+            "%{ set }\n%{ set x }\n%{ set for = 1 }\n%{ set x = }\n%{ set x == 1 }\n"
+        )
+        assert [(p.line, p.message) for p in masked.problems] == [
+            (0, "Invalid set directive, expected %{ set name = expression }"),
+            (1, "Invalid set directive, expected %{ set name = expression }"),
+            (2, "Invalid set directive, 'for' is a reserved word and cannot be set"),
+            (3, "Invalid set directive, missing expression after ="),
+            (4, "Invalid set directive, expected %{ set name = expression }"),
+        ]
+
+    def test_keyword_is_the_leading_name(self) -> None:
+        """HCL reads %{if(a)} as an if directive and %{ set=1 } as a set
+        directive, not as directives named 'if(a)' or 'set=1'."""
+        masked = mask_template("%{if(a)}\n%{endif}\n%{ set=1 }\n")
+        assert [d.keyword for d in masked.directives] == ["if", "endif", "set"]
+        assert [(p.line, p.message) for p in masked.problems] == [
+            (2, "Invalid set directive, expected %{ set name = expression }"),
         ]
 
     def test_unclosed(self) -> None:
@@ -185,6 +223,21 @@ class TestCheck:
             (("mode",), False),
             (("mtu",), False),
         }
+
+    def test_valid_with_set(self) -> None:
+        text = (
+            "%{ set ids = [for v in vlans : v.id] }\n"
+            "hostname: ${name}\n"
+            "%{ for id in ids }\n"
+            '%{ set vlan_name = "L2_${id}" }\n'
+            "vlans:\n"
+            "  - id: ${id}\n"
+            "    name: ${vlan_name}\n"
+            "%{ endfor }\n"
+        )
+        result = check_template(validator(), text, ROOT)
+        assert result.violations == []
+        assert result.problems == []
 
     def test_branches_may_repeat_keys(self) -> None:
         text = "%{ if a }\nmode: a\n%{ else }\nmode: b\n%{ endif }\n"

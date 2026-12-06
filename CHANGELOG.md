@@ -1,3 +1,8 @@
+## Unreleased
+
+- Support the `set` directive of templates (`%{ set name = expression }`, Terraform utils provider 2.7.0): templates (`*.tftpl`) using it are checked like other directives, and malformed ones (no name, a reserved name such as `for`, or no expression) are errors. The reference scan of variable schemas treats its name as bound until the end of the enclosing `if` or `else` branch, `for` body or template, and checks the references of its expression. Before, a `set` directive was an unknown directive, and the scan skipped the rest of the template
+- Add `ITEMS` to the built-in variables (Terraform utils provider 2.7.0): templates with a `variable_schema` may use it without declaring it, and a `variable_schema` cannot declare it
+
 ## 2.2.0
 
 - Put the leading keys of list items first in the merged output (`--output`), like `yaml_encode` of the Terraform utils provider: the first present of `id`, `order`, `sequence`, `seq`, `sequence_number`, `sequence_id`, `name`, `number`, `ip`, `address`, `prefix` and `vrf`, and for items of a `devices` list `name`, `url`, `managed`, `configuration` and `cli_templates`. All other keys keep the order of the input files
